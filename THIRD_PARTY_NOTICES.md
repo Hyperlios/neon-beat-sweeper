@@ -30,12 +30,12 @@ Looked up on GitHub before the four-act stage and the character interface were b
 | Project | Licence | Outcome |
 | --- | --- | --- |
 | https://github.com/pixijs/pixijs | MIT | Not needed: the stage is plain Canvas 2D |
-| https://github.com/guansss/pixi-live2d-display | MIT (Live2D's own Cubism SDK terms apply separately) | Candidate for a future character |
-| https://github.com/DragonBones/DragonBonesJS | MIT | Candidate for a future character |
+| https://github.com/guansss/pixi-live2d-display | MIT (Live2D's own Cubism SDK terms apply separately) | Not used: the character is deformed by our own Canvas 2D strip mesh |
+| https://github.com/DragonBones/DragonBonesJS | MIT | Not used: the character is deformed by our own Canvas 2D strip mesh |
 | https://github.com/EsotericSoftware/spine-runtimes | Spine Runtimes License (needs a Spine licence) | Not used |
 | https://github.com/Gregwar/zentris | MIT | Idea reference: a stage that evolves with play |
 | https://github.com/michaelybecker/tetris-dreams | No licence file: all rights reserved | Idea reference only |
 
 ## Character art
 
-The three mascot poses are placeholders until a new character is chosen. They are AI-generated originals made for this project. See `assets/asset-manifest.json` in the source repository. The visual style takes cues from arcade rhythm games; no third-party characters, logos, music or artwork are used.
+The nine drawings (eight poses of the slime-hoodie girl and her music-note slime pet) were generated for this project with the GPT `image_gen` tool built into Codex. See `assets/asset-manifest.json` in the source repository. The visual style takes cues from arcade rhythm games; no third-party characters, logos, music or artwork are used.

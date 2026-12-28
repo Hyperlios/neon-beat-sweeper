@@ -3,7 +3,7 @@ import { AudioEngine } from './audio.js';
 import { BoardView } from './board.js';
 import { Stage } from './stage.js';
 import { actAt } from './world.js';
-import { PosterCharacter as Character } from './character_poster.js'; // the one line to change for a new character
+import { SlimeCharacter as Character } from './character_slime.js'; // the one line to change for a new character
 import { STRINGS } from './i18n.js';
 
 const $ = (id) => document.getElementById(id);
@@ -27,7 +27,7 @@ const audio = new AudioEngine();
 const board = new BoardView(canvas);
 const stage = new Stage($('back'), $('fx'), character);
 
-let game, track, mode = 'sweep', touch = null, last = performance.now(), feverUntil = 0, shownScore = 0, resultTimer = 0, feverOn = false, second = -1, pulseOn = false, shoutEnd = 0, shoutWeight = 0;
+let game, track, mode = 'sweep', touch = null, last = performance.now(), feverUntil = 0, shownScore = 0, resultTimer = 0, feverOn = false, second = -1, pulseOn = false, shoutEnd = 0, shoutWeight = 0, strikes = 0;
 // The act on stage, the acts already announced this run, and the magnified view for small screens.
 let actNow = -1, seen = new Set(), zoom = 1, pan = { x: 0, y: 0 };
 const HOLD = 260, SLIP = 10, ZOOM = 1.5;
@@ -106,7 +106,7 @@ function newGame(index = TRACKS.indexOf(track)) {
   shownScore = 0; feverUntil = shoutEnd = 0; second = -1; touch = null;
   $('result').hidden = $('broken').hidden = true;
   $('hint').classList.remove('gone');
-  stage.clearEffects(); stage.world.reset(); character.reset(performance.now());
+  stage.clearEffects(); stage.world.reset(); character.reset(performance.now()); strikes = 0;
   actNow = -1; seen.clear(); zoom = 1;
   audio.stop(); audio.setTrack(track); audio.setProgress(0, false);
   board.reset(game);
@@ -210,20 +210,21 @@ function handle(event, t) {
       else if (n >= 5) shout('GREAT!');
       else if (event.combo && event.combo % 8 === 0 && !event.scan) shout(`CHAIN ×${event.combo}!`);
     }
+    const side = event.scan ? 0 : strikes++ % 2; // left and right take turns
     if (n >= 5) {
-      if (!event.scan) character.trigger('COMBO_SMASH', t, { power: Math.min(1, n / 24) });
-      stage.burst(t, heart.x, heart.y, Math.min(34, 10 + n), 420);
-      stage.ring(t, heart.x, heart.y, slot.h * 0.55, track.colors[1]); stage.ring(t + 90, heart.x, heart.y, slot.h * 0.7, track.colors[2]);
-    } else if (!event.scan) character.trigger(event.origin % track.cols < track.cols / 2 ? 'STRIKE_LEFT' : 'STRIKE_RIGHT', t);
+      if (!event.scan) character.trigger('COMBO_SMASH', t, { power: Math.min(1, n / 24), side, to: board.centre(event.origin) });
+      stage.burst(t, heart.x, heart.y, Math.min(34, 10 + n), 420, undefined, true);
+      stage.ring(t, heart.x, heart.y, slot.h * 0.55, track.colors[1], 620, true); stage.ring(t + 90, heart.x, heart.y, slot.h * 0.7, track.colors[2], 620, true);
+    } else if (!event.scan) character.trigger(side ? 'STRIKE_RIGHT' : 'STRIKE_LEFT', t);
     if (event.feverStart) {
       audio.riser(); character.trigger('FEVER_DANCE', t);
       feverUntil = t + beatMs() * 16;
-      stage.burst(t, heart.x, heart.y, 60, 620, RAINBOW); stage.ring(t, heart.x, heart.y, slot.h * 0.9, '#FFFFFF', 800);
+      stage.burst(t, heart.x, heart.y, 60, 620, RAINBOW, true); stage.ring(t, heart.x, heart.y, slot.h * 0.9, '#FFFFFF', 800, true);
       shout('FEVER MODE!!', { size: big * 1.1, life: 1500, weight: 3 });
     }
-  } else if (event.type === 'lock') { audio.lock(true); character.trigger('FLAG_WINK', t); } else if (event.type === 'unlock') audio.lock(false);
+  } else if (event.type === 'lock') { audio.lock(true); character.trigger('FLAG_WINK', t, { to: board.centre(event.i) }); } else if (event.type === 'unlock') audio.lock(false);
   if (event.type === 'scan') { const p = board.centre(event.i); setTimeout(() => { stage.ring(performance.now(), p.x, p.y, 70, '#FFFFFF', 520); audio.lock(true); }, 420); }
-  if (event.type === 'scan' || event.scan) { character.trigger('FEVER_SCAN_ULT', t); shout('LOCK ON!', { weight: 3 }); }
+  if (event.type === 'scan' || event.scan) { { const r = canvas.getBoundingClientRect(); character.trigger('FEVER_SCAN_ULT', t, { area: { x: r.x, y: r.y, w: r.width, h: r.height } }); } shout('LOCK ON!', { weight: 3 }); }
   if (event.type === 'miss') {
     const p = board.centre(event.i);
     stage.calls.length = 0; stage.title = null; // nothing cheers over a broken beat
@@ -310,7 +311,7 @@ canvas.addEventListener('pointerdown', (e) => {
   touch.timer = setTimeout(() => {
     if (touch?.i !== i) return;
     touch.done = true; board.press = -1;
-    act('lock', i, onBeat); navigator.vibrate?.(18);
+    act('lock', i, onBeat); if (navigator.userActivation?.hasBeenActive) navigator.vibrate?.(18);
   }, HOLD);
 });
 function endTouch() {
@@ -318,6 +319,8 @@ function endTouch() {
   if (touch && !touch.done) stage.setCharge(null);
   touch = null; board.press = -1;
 }
+// The performer watches the pointer wherever it is.
+for (const kind of ['pointermove', 'pointerdown']) addEventListener(kind, (e) => character.look(e.clientX, e.clientY), { passive: true });
 canvas.addEventListener('pointermove', (e) => {
   if (e.pointerType === 'mouse') { board.hover = board.cellAt(e.clientX, e.clientY); return; }
   if (!touch || touch.id !== e.pointerId || touch.done) return;
@@ -413,5 +416,5 @@ function frame(now) {
 
 applyLanguage();
 newGame(TRACKS[save.track] ? save.track : 0);
-if (params.has('qa')) globalThis.__nbs = { get game() { return game; }, audio, stage, board, act, scan, deduce, get zoom() { return zoom; }, get touch() { return touch; } };
+if (params.has('qa')) globalThis.__nbs = { get game() { return game; }, audio, stage, board, character, act, scan, deduce, get zoom() { return zoom; }, get touch() { return touch; } };
 requestAnimationFrame(frame);

@@ -1,11 +1,11 @@
 // Plays the game in a real Chrome with real mouse, touch and key events.
-//   node tests/e2e.test.mjs [folder with index.html] [--shots folder]
+//   node tests/e2e.test.mjs [folder with index.html] [--shots folder] [--only part-of-a-scenario-name]
 import { mkdir, writeFile } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import { serve, launch, nextMove, sleep } from './browser.mjs';
 
-const args = process.argv.slice(2), at = args.indexOf('--shots');
-const shots = at < 0 ? null : resolve(args.splice(at, 2)[1]);
+const args = process.argv.slice(2), option = (name) => { const at = args.indexOf(name); return at < 0 ? '' : args.splice(at, 2)[1]; };
+const shots = option('--shots') && resolve(process.argv[process.argv.indexOf('--shots') + 1]), only = option('--only');
 const root = resolve(args[0] || new URL('..', import.meta.url).pathname.split('/').map(decodeURIComponent).join('/'));
 if (shots) await mkdir(shots, { recursive: true });
 
@@ -20,15 +20,17 @@ const screen = (top, bottom) => ({ scroll: document.documentElement.scrollHeight
 const thumbs = () => Math.min(...[...document.querySelectorAll('#modes button, #scan, #retry')].map((e) => e.getBoundingClientRect().height));
 // Notes every call that the show makes, without changing what it does.
 const record = () => {
-  const { stage, audio } = __nbs, log = globalThis.__log = { titles: [], moves: [], world: [], sweeps: 0 };
+  const { stage, audio } = __nbs, log = globalThis.__log = { titles: [], moves: [], sides: [], poses: [], world: [], sweeps: 0 };
   const wrap = (o, k, note) => { const f = o[k]; o[k] = function (...a) { note(...a); return f.apply(this, a); }; };
   wrap(stage, 'actTitle', (t, act, name, no) => log.titles.push({ act, name, no }));
-  wrap(stage.character, 'trigger', (s) => log.moves.push(s));
+  wrap(stage.character, 'trigger', (s, t, d) => { log.moves.push(s); if (s.startsWith('STRIKE_')) log.sides.push(+(s === 'STRIKE_RIGHT')); if (s === 'COMBO_SMASH') log.sides.push(d.side); });
+  wrap(stage.character, 'draw', () => { if (!log.poses.includes(stage.character.pose)) log.poses.push(stage.character.pose); });
   wrap(stage.world, 'react', (kind) => log.world.push(kind));
   wrap(audio, 'transition', () => log.sweeps++);
 };
 
 async function scenario(name, options, seed, body) {
+  if (only && !name.includes(only)) return;
   const page = await chrome.page(options);
   const ok = (label, value, detail = '') => { if (value) passed++; else failures.push(`${name}: ${label} ${JSON.stringify(detail)}`); };
   const cell = (i) => page.run((n) => __nbs.board.centre(n), i);
@@ -62,6 +64,7 @@ await Promise.all([
     let s = await state();
     ok('first sweep opens at least 3×3', s.state === 'playing' && s.opened >= 9, s);
     ok('audio clock runs', await page.until(() => __nbs.audio.running));
+    ok('the first beat sounds', await page.until(() => __nbs.audio.getBeat() > 0)); // a busy sound card can start late
     const beat = await page.run(() => __nbs.audio.getBeat()); await sleep(500);
     const moved = await page.run(() => __nbs.audio.getBeat()) - beat;
     ok('beat clock follows 124 BPM', moved > 0.7 && moved < 2.2, moved);
@@ -81,10 +84,17 @@ await Promise.all([
     ok('R restarts', (await state()).state === 'ready' && await page.run(() => document.getElementById('result').hidden));
   }),
 
-  scenario('Cyber Pulse scan and miss', DESKTOP, 11, async ({ page, ok, state, shot, play, press, cell, fits }) => {
+  scenario('Cyber Pulse scan and miss', DESKTOP, 11, async ({ page, ok, state, shot, play, move, press, cell, fits }) => {
     await press('.track:nth-child(2)');
     ok('track switch', (await state()).id === 'cyber');
-    await play((s) => s.meter >= 60); await sleep(250); await fits('midgame'); await shot('02_cyber_pulse_midgame.png');
+    await play((s) => s.meter >= 60);
+    ok('the cheer stays behind the performer', await page.run(() => { const { x, y } = __nbs.stage.heart; const cheer = [...__nbs.stage.parts, ...__nbs.stage.rings].filter((e) => e.x === x && e.y === y); return cheer.length > 0 && cheer.every((e) => e.back); }));
+    await fits('midgame');
+    // A strike lasts about 300 ms, so the page itself watches for it, frame by frame, from before the move.
+    const strike = page.run(() => new Promise((done) => { const c = __nbs.character, t0 = performance.now(); const f = () => { const t = performance.now(); if (c.pose.startsWith('strike') && c.poseAt >= t0 && t - c.poseAt > 60) done(true); else if (t - t0 > 6000) done(false); else requestAnimationFrame(f); }; f(); }));
+    for (let m; m?.kind !== 'sweep';) { await sleep(500); m = await page.run(nextMove); await move(m); } // at a human pace; locks do not strike
+    ok('a sweep strikes at once', await strike);
+    await shot('02_cyber_pulse_midgame.png');
     await play((s) => s.fever);
     const before = await state();
     ok('FEVER charges', before.fever && before.meter === 100, before);
@@ -108,7 +118,7 @@ await Promise.all([
     await press('.track:nth-child(3)');
     await play((s) => s.fever && s.opened > 90, 20);
     for (let i = 0; i < 40 && await page.run(() => __nbs.stage.calls.length > 0); i++) await sleep(25);
-    await shot('03_fever_mode_overdrive.png'); await fits('fever');
+    await page.until(() => { const c = __nbs.character; return c.pose === 'fever' && performance.now() - c.poseAt > 80 && performance.now() - c.poseAt < 200; }); await shot('03_fever_mode_overdrive.png'); await fits('fever');
     ok('FEVER on Starlight', (await state()).fever);
     const chord = await page.run(() => { const { game: g } = __nbs; for (let i = 0; i < g.size; i++) { if (!g.open[i] || !g.number[i]) continue; const x = i % g.cols, near = []; for (let d = -1; d < 2; d++) for (let e = -1; e < 2; e++) { const a = x + d, b = Math.floor(i / g.cols) + e; if ((d || e) && a >= 0 && b >= 0 && a < g.cols && b < g.rows) near.push(b * g.cols + a); } const mines = near.filter((n) => g.mine[n] && !g.flag[n]), safe = near.filter((n) => !g.mine[n] && !g.open[n]); if (safe.length) return { i, mines, safe }; } return null; });
     for (const m of chord.mines) { const c = await cell(m); await page.click(c.x, c.y, 'right'); }
@@ -159,6 +169,7 @@ await Promise.all([
       // Let the cross-fade, the headline and any FEVER glimpse pass, then look at the act itself.
       await page.until((want) => __nbs.stage.world.act === want && Math.abs(__nbs.stage.world.at - want) < 0.02 && !__nbs.stage.calls.length && !__nbs.stage.title, a);
       looks.push(await page.run(() => ({ p: __nbs.game.progress, act: __nbs.stage.world.act, wake: __nbs.stage.world.wake, lit: __nbs.stage.world.lit })));
+      await page.until(() => { const age = performance.now() - __nbs.character.poseAt; return age > 130 && age < 230; });
       await shot(`act_${id}_${a + 1}.png`);
     }
     ok('each act holds its own stretch of the board', looks.every((l, a) => l.act === a && l.p < ends[a]), looks);
@@ -167,11 +178,11 @@ await Promise.all([
     const replies = await page.run(() => __log.world.length), flags = (await state()).flags;
     const mine = await page.run(() => { const g = __nbs.game; return g.mine.findIndex((m, i) => m && !g.flag[i]); });
     if (mine >= 0) { await move({ kind: 'lock', i: mine }); await sleep(40); ok('a lock sends a wave through the scene', await page.run(() => __nbs.stage.world.waves.length > 0) && await page.run(() => __log.world.length) === replies + 1 && (await state()).flags === flags + 1); }
-    await play();
+    await play(); await sleep(150); // a few frames, so the encore is drawn
     const log = await page.run(() => __log);
     ok('four titles, in order, once each', log.titles.map((t) => t.act).join() === '0,1,2,3' && new Set(log.titles.map((t) => t.name)).size === 4 && log.titles.every((t) => t.no && t.name), log.titles);
     ok('three transitions sound', log.sweeps === 3, log.sweeps);
-    ok('the character is cued for sweeps, locks, FEVER and the clear', ['FLAG_WINK', 'FEVER_DANCE', 'VICTORY_ENCORE'].every((m) => log.moves.includes(m)) && log.moves.some((m) => m.startsWith('STRIKE_')), [...new Set(log.moves)]);
+    ok('the character is cued for sweeps, locks, FEVER and the clear', ['FLAG_WINK', 'FEVER_DANCE', 'VICTORY_ENCORE'].every((m) => log.moves.includes(m)) && ['idle_a', 'idle_b', 'strike_l', 'strike_r', 'flag_wink', 'fever', 'victory'].every((p) => log.poses.includes(p)) && log.moves.some((m) => m.startsWith('STRIKE_')), [[...new Set(log.moves)], log.poses]);
   })),
 
   scenario('Phone 375×667', { width: 375, height: 667, scale: 2, mobile: true }, 7, async ({ page, ok, state, shot, press, cell, move, fits }) => {
@@ -213,6 +224,43 @@ await Promise.all([
       if (k === 1) { await sleep(500); await shot('x_mobile_430.png'); }
     }
   }),
+]);
+
+await Promise.all([
+  // The performer on every stage size. Poses are read from the running character, not from what was asked for.
+  ...[['desktop', DESKTOP], ['390', { width: 390, height: 844, scale: 2, mobile: true }], ['375', { width: 375, height: 667, scale: 2, mobile: true }]].map(([id, size]) => scenario(`Character: ${id}`, size, 1, async ({ page, ok, shot, play }) => {
+    await play((s) => s.opened > 45, 25);
+    const sides = await page.run(() => __log.sides);
+    ok('real reveals strike left and right in turn', sides.length > 5 && sides.every((v, i) => v === i % 2), sides);
+    const cue = (name, detail) => page.run((n, d) => __nbs.character.trigger(n, performance.now(), d ?? {}), name, detail);
+    // Cue and wait inside the page: a strike is over in 300 ms, too short for slow polling from outside.
+    const strike = (pose, state, detail) => page.run((p, n, d) => new Promise((done) => { const c = __nbs.character, t0 = performance.now(); c.trigger(n, t0, d ?? {}); const f = () => { const t = performance.now(); if (c.pose === p && t - c.poseAt > 60) done(true); else if (t - t0 > 2500) done(false); else requestAnimationFrame(f); }; f(); }), pose, state, detail);
+    const spot = await page.run(() => { const r = document.getElementById('board').getBoundingClientRect(); return { to: { x: r.x + r.width * 0.4, y: r.y + r.height * 0.4 }, area: { x: r.x, y: r.y, w: r.width, h: r.height } }; });
+    // Frame by frame over `ms`: the pose, how far the foot has slid, and where the pet and the body are.
+    const film = (ms) => page.run((span) => new Promise((done) => { const c = __nbs.character, list = [], t0 = performance.now(); const f = () => { const foot = c.bend(0); list.push({ pose: c.pose, foot: Math.max(Math.abs(foot.x), Math.abs(foot.y), Math.abs(c.up)), body: c.bend(0.8).x, x: c.pet.x, y: c.pet.y, rot: c.pet.rot }); if (performance.now() - t0 < span) requestAnimationFrame(f); else done(list); }; f(); }), ms);
+    const span = (list, k) => Math.max(...list.map((f) => f[k])) - Math.min(...list.map((f) => f[k]));
+    await cue('IDLE_GROOVE'); await sleep(700);
+    const idle = await film(3200), steps = idle.filter((f, i) => i && f.pose !== idle[i - 1].pose).length;
+    ok('idle steps between two drawings on the beat', steps >= 5 && steps <= 9 && idle.every((f) => f.pose.startsWith('idle_')), steps);
+    ok('the foot never slides', idle.every((f) => f.foot === 0) && span(idle, 'body') > 1, span(idle, 'body'));
+    ok('the pet drifts on both axes by itself', span(idle, 'x') > 5 && span(idle, 'y') > 5, [span(idle, 'x'), span(idle, 'y')]);
+    const look = async (x) => { await page.run((n) => dispatchEvent(new PointerEvent('pointermove', { clientX: n, clientY: 300 })), x); await sleep(500); return page.run(() => __nbs.character.eyeX.x); };
+    const left = await look(1), right = await look(size.width - 2);
+    ok('head and chest turn to the pointer', right - left > 0.3, [left, right]);
+    for (const [pose, state, detail] of [['idle_a', 'IDLE_GROOVE'], ['idle_b', 'IDLE_GROOVE'], ['strike_l', 'STRIKE_LEFT'], ['strike_r', 'STRIKE_RIGHT'], ['flag_wink', 'FLAG_WINK', { to: spot.to }], ['fever', 'FEVER_SCAN_ULT', { area: spot.area }]]) {
+      ok(`pose ${pose}`, await strike(pose, state, detail)); await shot(`pose_${id}_${pose}.png`); await sleep(950);
+    }
+    const area = await page.run(() => { const c = __nbs.character, b = c.box; return { x: c.cx, size: c.size, box: b, pet: c.pet.home, w: innerWidth }; });
+    ok('character and pet fit the stage', area.x - area.size * 0.3 > 0 && area.x + area.size * 0.3 < area.w && area.pet.x - area.pet.size / 2 - area.pet.rx > -2 && area.pet.x + area.pet.size / 2 + area.pet.rx < area.w + 2, area);
+    ok('the FEVER circle stays on screen', await page.run(() => { const h = __nbs.character.pet.home; return h.body.x - h.body.rx - h.size / 2 >= 0 && h.body.rx > h.size; }));
+    await cue('COMBO_SMASH', { power: 0.8, side: 1, to: spot.to });
+    const smash = await film(600); ok('a combo kicks, then leaps, and the pet sprints', ['strike_r', 'fever'].every((p) => smash.some((f) => f.pose === p)) && span(smash, id === 'desktop' ? 'x' : 'y') > 60, [span(smash, 'x'), span(smash, 'y')]);
+    await cue('FEVER_DANCE'); const dance = await film(2600), orbit = await page.run(() => __nbs.character.pet.orbit);
+    ok('FEVER alternates jump and kick, the pet orbits', ['fever', 'strike_r'].every((p) => dance.some((f) => f.pose === p)) && orbit > 0.9 && span(dance, 'x') > 60, [orbit, span(dance, 'x')]);
+    await cue('MISS_RECOIL'); const hurt = await film(500); await shot(`pose_${id}_miss.png`);
+    ok('a miss knocks both over', hurt.at(-1).pose === 'miss' && Math.min(...hurt.map((f) => f.rot)) < -0.3, hurt.at(-1));
+    await cue('VICTORY_ENCORE'); await film(900); await shot(`pose_${id}_victory.png`); ok('pose victory', (await page.run(() => __nbs.character.pose)) === 'victory');
+  })),
 ]);
 
 // Smoothness is measured alone, in the busiest act, with a phone's screen and a processor slowed four times.

@@ -22,23 +22,22 @@
 
 清盘进度到 25%、55%、82% 时换幕，FEVER 期间会提前看到第四幕。三首曲子各有自己的世界，写在 `src/world.js`；换幕音效在 `src/audio.js`。
 
-## 更换角色
+## 角色与跟宠
 
-现在的立绘只是占位。游戏只通过 `src/character_stage.js` 的 `CharacterStage` 接口使用角色：
+荧光史莱姆帽兜少女有 8 张动作图，在 `src/character_slime.js` 里被切成 20 条横带逐条变形，脚底锚点不动；音符史莱姆跟宠在 `src/pet.js`，弹簧在 `src/spring.js`。
 
-1. 新建一个继承 `CharacterStage` 的文件，在 `static load()` 里加载素材，实现 `draw(g, frame)`，按需实现 `enter`、`move`。
-2. 把 `src/main.js` 里 `as Character` 那一行 import 指向新类。
-3. 封面 `tools/cover.html` 单独引用了立绘，也要一起换。
-
-接口会收到九种状态，见 `STATES`：待机、左右敲击、连开、锁定、FEVER、扫描、失误、通关。`src/character_poster.js` 是可以照抄的例子。
+- 换同一角色的图：`python3 tools/prepare_sprites.py <源图目录>`，再核对 `character_slime.js` 里 `POSES` 的脚底、手部锚点。
+- 换成另一个角色：写一个继承 `src/character_stage.js` 中 `CharacterStage` 的类，把 `src/main.js` 里 `as Character` 那一行 import 指过去。接口会收到九种状态，见 `STATES`。
+- 封面 `tools/cover.html` 单独引用了角色图，要一起换。
 
 ## 开发
 
 ```sh
 node tests/engine.test.mjs                 # 规则、求解器、计分、双语文案
 node tests/audio.test.mjs                  # 离线渲染三首曲子并测量电平、分层和拍点
-node tests/e2e.test.mjs [目录] [--shots 目录]  # 无头 Chrome 全流程
-python3 tools/cutout.py                    # assets/raw → assets/art（Pillow、numpy）
+node tests/e2e.test.mjs [目录] [--shots 目录] [--only 场景名]  # 无头 Chrome 全流程；--only 只跑名字匹配的场景
+python3 tools/preview_sheets.py 截图目录  # 用 --shots 的截图拼出预览图 07 和 08
+python3 tools/prepare_sprites.py <源图目录>   # 1536 px PNG → assets/art/slime_b（Pillow）
 node tools/make_cover.mjs                  # itch-cover.png
 python3 tools/build_zip.py                 # itch-io-upload.zip
 ```

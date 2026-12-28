@@ -5,6 +5,8 @@ import * as E from '../src/engine.js';
 import { STRINGS } from '../src/i18n.js';
 import { World, ACT_AT, actAt, wakeAt } from '../src/world.js';
 import { CharacterStage, STATES } from '../src/character_stage.js';
+import { SlimeCharacter } from '../src/character_slime.js';
+import { Spring } from '../src/spring.js';
 
 const { TRACKS, RULES, Game, deduce } = E;
 const neighbours = (cols, rows, i) => E.neighbours(cols, rows)[i];
@@ -201,6 +203,62 @@ test('character: hold states stay, moves pass, unknown states are refused', () =
   assert.deepEqual(seen, ['COMBO_SMASH:0.5', 'IDLE_GROOVE>FEVER_DANCE', 'STRIKE_LEFT:', 'FEVER_DANCE>IDLE_GROOVE']);
   assert.throws(() => c.trigger('MOONWALK', 5), /unknown character state/);
   return `${Object.keys(STATES).length} states`;
+});
+// ---- performer: the drawing code gets a canvas that does nothing, all motion is the real thing ----
+const blank = new Proxy(() => blank, { get: (_, k) => (k === Symbol.toPrimitive ? () => 0 : blank), set: () => true });
+const performer = (reduced = false) => {
+  globalThis.document ??= { createElement: () => ({ width: 0, height: 0, getContext: () => blank }) };
+  const names = ['idle_a', 'idle_b', 'strike_l', 'strike_r', 'flag_wink', 'fever', 'miss', 'victory', 'pet'];
+  const c = new SlimeCharacter(Object.fromEntries(names.map((n) => [n, { width: 1024, height: 1024 }])));
+  c.reduced = reduced; c.setTrack(TRACKS[0]); c.layout({ x: 0, y: 80, w: 560, h: 640, floor: 690 });
+  let t = 1000;
+  /** Runs `ms` at 60 fps and 120 BPM, calling `each` after every frame. */
+  const run = (ms, each = () => {}, act = 0) => { for (const end = t + ms; t < end; t += 1000 / 60) { c.tick({ t, dt: 1 / 60, beat: t / 500, phase: (t / 500) % 1, act }); each(c, t); } return c; };
+  return { c, run, now: () => t };
+};
+test('spring: settles on its target, overshoots when soft, survives a frozen tab', () => {
+  const soft = new Spring(14, 0.3), hard = new Spring(14, 1); let top = 0, peak = 0;
+  for (let i = 0; i < 240; i++) { top = Math.max(top, soft.step(1, 1 / 60)); peak = Math.max(peak, hard.step(1, 1 / 60)); }
+  assert.ok(top > 1.1 && peak < 1.02 && Math.abs(soft.x - 1) < 0.01); soft.kick(50); soft.step(0, 9); assert.ok(Number.isFinite(soft.x) && Math.abs(soft.x) < 10);
+  return `overshoot ${Math.round(top * 100 - 100)}%`;
+});
+test('performer: steps between both idle drawings on every beat, foot nailed down', () => {
+  const { run } = performer(), swaps = []; let last, drift = 0, sway = 0;
+  run(6000, (c, t) => { if (last && c.pose !== last) swaps.push(t % 500); last = c.pose; const f = c.bend(0), h = c.bend(0.95); drift = Math.max(drift, Math.abs(f.x), Math.abs(f.y), c.up); sway = Math.max(sway, Math.abs(h.x)); }, 1);
+  assert.equal(swaps.length, 11); assert.ok(swaps.every((d) => d < 17), `${swaps}`); assert.equal(drift, 0); assert.ok(sway > 8);
+  return `11 swaps in 12 beats, head sways ${Math.round(sway)} px, foot 0 px`;
+});
+test('performer: strikes last 260–340 ms, a big combo leaps, a scan winds up first', () => {
+  const { c, run, now } = performer();
+  const poses = (state, data) => { const seen = []; c.trigger(state, now(), data); run(1100, () => { if (seen.at(-1)?.[0] !== c.pose) seen.push([c.pose, 0]); seen.at(-1)[1] += 1000 / 60; }); return seen.filter(([p]) => !p.startsWith('idle')); };
+  for (const [state, pose] of [['STRIKE_LEFT', 'strike_l'], ['STRIKE_RIGHT', 'strike_r']]) { const s = poses(state); assert.equal(s.length, 1); assert.equal(s[0][0], pose); assert.ok(s[0][1] >= 260 && s[0][1] <= 340, `${s}`); }
+  assert.deepEqual(poses('FLAG_WINK', { to: { x: 900, y: 200 } }).map((s) => s[0]), ['flag_wink']);
+  assert.deepEqual(poses('COMBO_SMASH', { power: 0.8, side: 1, to: { x: 900, y: 200 } }).map((s) => s[0]), ['strike_r', 'fever']);
+  assert.deepEqual(poses('COMBO_SMASH', { power: 0.1, side: 0, to: { x: 900, y: 200 } }).map((s) => s[0]), ['strike_l']);
+  assert.deepEqual(poses('FEVER_SCAN_ULT', { area: { x: 600, y: 80, w: 600, h: 600 } }).map((s) => s[0]), ['strike_l', 'fever']);
+});
+test('performer: FEVER alternates jump and kick, miss and victory hold', () => {
+  const { c, run, now } = performer(), during = (state) => { c.trigger(state, now()); const seen = new Set(); run(2200, () => seen.add(c.pose), 3); return [...seen].sort().join(); };
+  assert.equal(during('FEVER_DANCE'), 'fever,strike_r'); assert.equal(during('MISS_RECOIL'), 'miss'); assert.equal(during('VICTORY_ENCORE'), 'victory');
+});
+test('performer: head follows the pointer, ears trail the body, and it lets go again', () => {
+  const at = (x, reduced) => { const { c, run } = performer(reduced); const now = performance.now; performance.now = () => 1000; c.look(x, 300); performance.now = now; run(900); return c; };
+  const right = at(1200), left = at(-600), calm = at(1200, true);
+  assert.ok(right.eyeX.x > 0.6 && left.eyeX.x < -0.6 && right.bend(0.8).x > left.bend(0.8).x + 10); assert.ok(calm.eyeX.x < right.eyeX.x * 0.5);
+  const { c, run } = performer(), body = [], ears = []; c.want = () => 'idle_a'; run(500); c.want = () => 'idle_b'; run(500, () => { body.push(c.body.x); ears.push(c.ears.x); });
+  const half = (list) => list.findIndex((v) => v > (list[0] + list.at(-1)) / 2) * 1000 / 60, late = half(ears) - half(body); assert.ok(late >= 45 && late <= 120, late);
+  return `ears ${Math.round(late)} ms late`;
+});
+test('performer: nothing covers the face, and the orbiting pet passes in front at the feet', () => {
+  const { c, run, now } = performer(); c.trigger('FEVER_DANCE', now()); c.splash(now(), 30, 1); assert.ok(c.goo.filter((p) => p.life === 1300).every((p) => p.back)); run(900);
+  let top = Infinity; run(4000, () => { if (!c.pet.behind) top = Math.min(top, c.pet.y); }); assert.ok(c.box.floor - top < c.size * 0.3, (c.box.floor - top) / c.size);
+});
+test('pet: figure eight on its own, sprints on a combo, orbits in FEVER, shakes on a miss', () => {
+  const walk = (state, ms = 9000, act = 1, reduced) => { const { c, run, now } = performer(reduced), xs = [], ys = [], rot = []; if (state) c.trigger(state, now(), { power: 0.8, to: { x: 1100, y: 200 } }); let behind = 0; run(ms, () => { xs.push(c.pet.x); ys.push(c.pet.y); rot.push(c.pet.rot); behind += c.pet.behind; }, act); const span = (l) => Math.max(...l) - Math.min(...l), flips = (l) => l.slice(2).filter((v, i) => (v - l[i + 1]) * (l[i + 1] - l[i]) < 0).length; return { w: span(xs), h: span(ys), fx: flips(xs), fy: flips(ys), behind, tilt: Math.min(...rot.slice(30)) }; };
+  const idle = walk(), calm = walk(null, 9000, 1, true), combo = walk('COMBO_SMASH', 900), fever = walk('FEVER_DANCE', 3000), miss = walk('MISS_RECOIL', 1200);
+  assert.ok(idle.fy > idle.fx && idle.w > 40 && idle.h > 40 && !idle.behind, JSON.stringify(idle)); assert.ok(calm.w < idle.w + 1 && calm.fx <= idle.fx);
+  assert.ok(combo.w > 200, JSON.stringify(combo)); assert.ok(fever.w > 250 && fever.behind > 40, JSON.stringify(fever)); assert.ok(miss.tilt < -0.4 && miss.fx > 10, JSON.stringify(miss));
+  return `eight ${Math.round(idle.w)}×${Math.round(idle.h)}, sprint ${Math.round(combo.w)}, orbit ${Math.round(fever.w)} px`;
 });
 test('fonts: every "NBS …" family the code draws with is declared in styles.css', () => {
   const root = new URL('..', import.meta.url);

@@ -64,12 +64,13 @@ export class Stage {
   }
   get heart() { const s = this.slot; return { x: s.x + s.w / 2, y: s.y + s.h * 0.48 }; }
 
-  ring(t, x, y, size, color, life = 620) { this.rings.push({ t, x, y, size, color, life }); }
-  burst(t, x, y, count, power, colors = [...this.colors, '#FFFFFF']) {
+  // `back` puts the effect behind the performer, so a cheer from the chest never hides the face.
+  ring(t, x, y, size, color, life = 620, back = false) { this.rings.push({ t, x, y, size, color, life, back }); }
+  burst(t, x, y, count, power, colors = [...this.colors, '#FFFFFF'], back = false) {
     if (this.reduced) count = Math.ceil(count / 4);
     for (let i = 0; i < count && this.parts.length < 320; i++) {
       const a = Math.random() * TAU, v = power * (0.35 + Math.random() * 0.65);
-      this.parts.push({ t, x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - power * 0.25, g: 620, r: 4 + Math.random() * 8, spin: (Math.random() - 0.5) * 12, life: 650 + Math.random() * 450, color: colors[i % colors.length], kind: i % 3 });
+      this.parts.push({ t, x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - power * 0.25, g: 620, r: 4 + Math.random() * 8, spin: (Math.random() - 0.5) * 12, life: 650 + Math.random() * 450, color: colors[i % colors.length], kind: i % 3, back });
     }
   }
   confetti(t) {
@@ -163,8 +164,11 @@ export class Stage {
       g.strokeStyle = color; g.lineWidth = grow; g.beginPath(); this.slab(g, wide ? 4 : 1); g.stroke();
     }
     this.drawDisc(g, slot.x + slot.w / 2, this.floor(), pulse, beat);
-    this.character.draw(g, { t, dt, beat, phase, pulse, fever: this.fever, energy });
-    this.drawFx(t);
+    const frame = { t, dt, beat, phase, pulse, fever: this.fever, energy, act: this.world.at };
+    this.rings = this.rings.filter((r) => t - r.t < r.life); this.parts = this.parts.filter((p) => t - p.t < p.life);
+    this.drawRings(g, t, true); this.drawParts(g, t, true);
+    this.character.draw(g, frame);
+    this.drawFx(t, frame);
   }
 
   floor() { return this.slot.y + this.slot.h * 0.9; }
@@ -182,31 +186,30 @@ export class Stage {
     const turn = this.reduced ? -Math.PI / 2 : -Math.PI / 2 + beat * 0.12;
     g.fillStyle = mix(c2, '#FFFFFF', pulse * 0.6); star(g, 0, 0, r * 0.84, 0.52, 5, turn); g.fill();
     g.fillStyle = c1; star(g, 0, 0, r * 0.56, 0.52, 5, turn); g.fill();
+    // Act III: the platform sends out one ring per half beat.
+    const loud = this.reduced ? 0 : clamp(this.world.at - 1.2);
+    if (loud) for (const late of [0, 0.5]) {
+      const p = (beat + late) % 1;
+      g.globalAlpha = (1 - p) * loud; g.strokeStyle = late ? c1 : c3; g.lineWidth = r * 0.09 * (1 - p) + 2; g.beginPath(); g.arc(0, 0, r * (1 + p * 0.75), 0, TAU); g.stroke();
+    }
+    g.globalAlpha = 1;
     g.fillStyle = rgba(INK, 0.5); g.beginPath(); g.arc(0, 0, r * (0.44 - this.character.lift * 0.2), 0, TAU); g.fill();
     g.restore();
   }
 
-  drawFx(t) {
-    const g = this.f, { w, h, dpr } = this;
-    const busy = this.parts.length || this.rings.length || this.calls.length || this.flash || this.cracks || this.title || this.charge;
-    if (!busy && !this.dirty) return;
-    g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, this.fx.width, this.fx.height);
-    this.dirty = Boolean(busy);
-    if (!busy) return;
-    g.scale(dpr, dpr);
-
-    this.rings = this.rings.filter((r) => t - r.t < r.life);
+  drawRings(g, t, back) {
     for (const r of this.rings) {
+      if (r.back !== back) continue;
       const p = clamp((t - r.t) / r.life), k = outCubic(p);
       g.globalAlpha = 1 - p; g.strokeStyle = r.color; g.lineWidth = lerp(r.size * 0.12, 1, k);
       star(g, r.x, r.y, r.size * k, 0.55, 5, -Math.PI / 2 + p * 0.5); g.stroke();
     }
-    if (this.cracks) this.drawCracks(g, t);
-
-    this.parts = this.parts.filter((p) => t - p.t < p.life);
+    g.globalAlpha = 1;
+  }
+  drawParts(g, t, back) {
     for (const p of this.parts) {
       const s = (t - p.t) / 1000;
-      if (s < 0) continue;
+      if (s < 0 || Boolean(p.back) !== back) continue;
       const slow = p.drag ? (1 - Math.exp(-s / p.drag)) * p.drag : s;
       g.globalAlpha = clamp((1 - (t - p.t) / p.life) * 2.4);
       g.save();
@@ -219,6 +222,24 @@ export class Stage {
       else { g.strokeStyle = p.color; g.lineWidth = 2.5; g.beginPath(); g.arc(0, 0, p.r * 0.7, 0, TAU); g.stroke(); }
       g.restore();
     }
+    g.globalAlpha = 1;
+  }
+
+  drawFx(t, frame) {
+    const g = this.f, { w, h, dpr } = this;
+    const front = (e) => !e.back;
+    const busy = this.parts.some(front) || this.rings.some(front) || this.calls.length || this.flash || this.cracks || this.title || this.charge || this.character.reaching;
+    if (!busy && !this.dirty) return;
+    g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, this.fx.width, this.fx.height);
+    this.dirty = Boolean(busy);
+    if (!busy) return;
+    g.scale(dpr, dpr);
+
+    this.drawRings(g, t, false);
+    if (this.cracks) this.drawCracks(g, t);
+    if (this.character.reaching) this.character.drawFront(g, frame);
+
+    this.drawParts(g, t, false);
     if (this.flash) {
       const p = (t - this.flash.t) / this.flash.life;
       if (p >= 1) this.flash = null;

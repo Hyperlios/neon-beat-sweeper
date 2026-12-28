@@ -9,6 +9,7 @@
   #bg { inset: 0; width: 630px; height: 500px; }
   #board { left: 300px; top: 20px; transform: rotate(5deg); filter: drop-shadow(0 0 22px rgb(255 62 157 / .75)); }
   #girl { left: -26px; top: -9px; width: 404px; filter: drop-shadow(0 0 2px #fff) drop-shadow(0 0 14px #FF3E9D); }
+  #pet { left: 262px; top: 196px; width: 150px; transform: rotate(-8deg); filter: drop-shadow(0 0 2px #fff) drop-shadow(0 0 12px #00F0FF); }
   .title { left: 20px; bottom: 17px; margin: 0; font: italic 900 79px/.8 "NBS Kanit"; letter-spacing: -.025em; transform: rotate(-4deg); transform-origin: 0 100%; }
   .title span { display: block; position: relative; white-space: nowrap; color: #fff; -webkit-text-stroke: 20px #14052f; paint-order: stroke fill; filter: drop-shadow(5px 6px 0 #FF3E9D); }
   .title span + span { margin-left: 44px; color: #FFE64D; font-size: 95px; filter: drop-shadow(5px 6px 0 #0AA9C9); }
@@ -16,7 +17,8 @@
   .cn b { display: block; font-weight: 400; transform: skewX(12deg); }
 </style>
 <canvas id="bg"></canvas><canvas id="board"></canvas>
-<img id="girl" src="../assets/art/mascot_fever.png" alt="">
+<img id="girl" src="../assets/art/slime_b/fever.webp" alt="">
+<img id="pet" src="../assets/art/slime_b/pet.webp" alt="">
 <h1 class="title"><span>NEON BEAT</span><span>SWEEPER</span></h1>
 <p class="cn"><b>霓虹节拍扫雷</b></p>
 <script type="module">
@@ -48,7 +50,7 @@ const game = new Game(TRACKS[0], 11), view = new BoardView(document.getElementBy
 game.sweep(40);
 for (const [i, m] of [...game.mine].entries()) if (m && [-10, -9, -8, -1, 1, 8, 9, 10].some((d) => game.open[i + d])) game.lock(i);
 view.reset(game); view.layout(312);
-await Promise.all([...document.fonts].map((f) => f.load())); await document.getElementById('girl').decode();
+await Promise.all([...document.fonts].map((f) => f.load())); await Promise.all(['girl', 'pet'].map((id) => document.getElementById(id).decode()));
 view.draw(performance.now() + 5000, .04, { fever: true, onBeat: true });
 globalThis.__nbs = { ready: true };
 </script>

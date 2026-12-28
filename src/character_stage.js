@@ -8,12 +8,12 @@
 /** `hold` states stay until another hold state replaces them. The others are short moves on top of the current hold. */
 export const STATES = Object.freeze({
   IDLE_GROOVE: 'hold', // on stage, following the beat
-  STRIKE_LEFT: 'move', // a small reveal on the left half of the board
-  STRIKE_RIGHT: 'move', // the same on the right half
-  COMBO_SMASH: 'move', // five or more tiles in one go, detail.power 0..1
-  FLAG_WINK: 'move', // a mine was locked
+  STRIKE_LEFT: 'move', // a small reveal; the 1st, 3rd, 5th… safe reveal of a run
+  STRIKE_RIGHT: 'move', // the same for every second one
+  COMBO_SMASH: 'move', // five or more tiles in one go, detail: { power 0..1, side 0 | 1, to }
+  FLAG_WINK: 'move', // a mine was locked, detail.to: { x, y } of its tile
   FEVER_DANCE: 'hold', // the FEVER meter is full
-  FEVER_SCAN_ULT: 'move', // FEVER SCAN was fired
+  FEVER_SCAN_ULT: 'move', // FEVER SCAN was fired, detail.area: { x, y, w, h } of the board
   MISS_RECOIL: 'hold', // a mine went off
   VICTORY_ENCORE: 'hold', // the board is clear
 });
@@ -35,7 +35,7 @@ export class CharacterStage {
   /** Free area in CSS pixels. `floor` is the y of the platform the feet stand on. */
   layout(box) { this.box = box; }
 
-  /** Report one of STATES. t: performance.now() time, detail: { power } and whatever the state adds. */
+  /** Report one of STATES. t: performance.now() time, detail: see STATES, all in CSS pixels. */
   trigger(state, t, detail = {}) {
     const kind = STATES[state];
     if (!kind) throw new Error(`unknown character state: ${state}`);
@@ -50,8 +50,11 @@ export class CharacterStage {
   /** Back to the start of a run, without playing a transition out loud. */
   reset(t) { this.trigger('IDLE_GROOVE', t); }
 
-  /** Where the player is pointing, in CSS pixels, for characters that can look around. */
-  look() {}
+  /** Where the player is pointing, in CSS pixels, for characters that can look around. No arguments: nowhere. */
+  look(/* x, y */) {}
+
+  /** True while `drawFront` has something to show. */
+  get reaching() { return false; }
 
   /** How far off the platform the character is, 0..1. It shrinks the contact shadow. */
   get lift() { return 0; }
@@ -59,6 +62,8 @@ export class CharacterStage {
   // ---- to implement --------------------------------------------------------------------------
   enter(/* state, previous, t, detail */) {}
   move(/* state, t, detail */) {}
-  /** g is scaled to CSS pixels. frame: { t, dt, beat, phase, pulse, fever 0..1, energy 0..1 } */
+  /** g is scaled to CSS pixels. frame: { t, dt, beat, phase, pulse, fever 0..1, energy 0..1, act 0..3 } */
   draw(/* g, frame */) {}
+  /** The same for effects that cross the board. This canvas lies on top of it. */
+  drawFront(/* g, frame */) {}
 }

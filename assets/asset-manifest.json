@@ -2,70 +2,175 @@
   "project": "NEON BEAT SWEEPER",
   "assets": [
     {
-      "id": "mascot_groove",
-      "file": "assets/art/mascot_groove.png",
-      "use": "idle / dancing to the beat",
-      "width": 768,
-      "height": 768,
-      "bytes": 315235,
-      "sha256": "691e188c2e44289be4fe802480bcebe0240f363413e668d481e738b2ac580227",
+      "id": "slime_b_idle_a",
+      "file": "assets/art/slime_b/idle_a.webp",
+      "use": "idle, first beat",
+      "width": 1024,
+      "height": 1024,
+      "bytes": 136478,
+      "sha256": "84d7805e6cccebf8eb384d2fa9929b774312776cdb3763abc6d24887ee367483",
       "origin": {
         "type": "ai-generated",
-        "source_file": "assets/raw/mascot_groove_raw.jpg",
-        "source_sha256": "06122880fa7cd045404ef4721918d5d1949b4e53d4876a493d29451d6d458804",
-        "source_commit": "6cae4e1",
-        "generator": "not recorded: the approved white-background images were supplied in the repository without model or prompt details"
+        "generator": "Codex built-in GPT image_gen",
+        "based_on": "gpt_B_hoodie_chibi.png",
+        "source_file": "slime_b_idle_a.png",
+        "source_size": "1536x1536",
+        "source_sha256": "c48f6dc67ec156fed438763ebe1daf5ea03c04406d4eb211a57d5d7c92642f94"
       },
-      "processing": "tools/cutout.py: flood-fill cutout, edge un-mixing from white, premultiplied downscale, 256-colour RGBA palette",
-      "checks": {
-        "asset_report_require_alpha": "passed",
-        "inspected_on_dark_neon_stage": "passed"
-      },
-      "status": "placeholder behind src/character_stage.js until a new character is chosen"
+      "processing": "tools/prepare_sprites.py: premultiplied LANCZOS downscale, WebP quality 90 with lossless alpha",
+      "status": "approved"
     },
     {
-      "id": "mascot_fever",
-      "file": "assets/art/mascot_fever.png",
-      "use": "FEVER mode, stage clear and cover",
-      "width": 768,
-      "height": 768,
-      "bytes": 316744,
-      "sha256": "d1d345f1ffff1fe9c184f57227afef4d540c4c8e93fee7dd5f5e0f778825ed3b",
+      "id": "slime_b_idle_b",
+      "file": "assets/art/slime_b/idle_b.webp",
+      "use": "idle, second beat",
+      "width": 1024,
+      "height": 1024,
+      "bytes": 148374,
+      "sha256": "1e2968494955e67f6e76a13bce38fe607c3df4f06c17032b0535dedeadb7a7c6",
       "origin": {
         "type": "ai-generated",
-        "source_file": "assets/raw/mascot_fever_raw.jpg",
-        "source_sha256": "25f1c06b534c3178b29557e78e839d0dadda205d85f7b97ee42ad347e19f8d6c",
-        "source_commit": "6cae4e1",
-        "generator": "not recorded: the approved white-background images were supplied in the repository without model or prompt details"
+        "generator": "Codex built-in GPT image_gen",
+        "based_on": "gpt_B_hoodie_chibi.png",
+        "source_file": "slime_b_idle_b.png",
+        "source_size": "1536x1536",
+        "source_sha256": "55589084f8bc04588427337f47c18ef3081cc3a72084f034d90c20944b642347"
       },
-      "processing": "tools/cutout.py: flood-fill cutout, edge un-mixing from white, premultiplied downscale, 256-colour RGBA palette",
-      "checks": {
-        "asset_report_require_alpha": "passed",
-        "inspected_on_dark_neon_stage": "passed"
-      },
-      "status": "placeholder behind src/character_stage.js until a new character is chosen"
+      "processing": "tools/prepare_sprites.py: premultiplied LANCZOS downscale, WebP quality 90 with lossless alpha",
+      "status": "approved"
     },
     {
-      "id": "mascot_miss",
-      "file": "assets/art/mascot_miss.png",
-      "use": "mine hit (BEAT BROKEN)",
-      "width": 768,
-      "height": 768,
-      "bytes": 316666,
-      "sha256": "73ece2bb5b1df208d3452a55404df920097cc709e9700457a3c9b13908125ebe",
+      "id": "slime_b_strike_l",
+      "file": "assets/art/slime_b/strike_l.webp",
+      "use": "safe reveal, slime-fist wave",
+      "width": 1024,
+      "height": 1024,
+      "bytes": 182534,
+      "sha256": "3a7541fb45e84ce5b31d4bbdc0affddcadf1a33d9d1bbda8e9fcd9bf50bccc11",
       "origin": {
         "type": "ai-generated",
-        "source_file": "assets/raw/mascot_miss_raw.jpg",
-        "source_sha256": "b77e8bada01dca4fa29d55656ed87042292649ab6eae55a38fc88aba48567f9a",
-        "source_commit": "6cae4e1",
-        "generator": "not recorded: the approved white-background images were supplied in the repository without model or prompt details"
+        "generator": "Codex built-in GPT image_gen",
+        "based_on": "gpt_B_hoodie_chibi.png",
+        "source_file": "slime_b_strike_l.png",
+        "source_size": "1536x1536",
+        "source_sha256": "0109e6603eace48722584fc1cd6597e0053e481bc8606704e1c5527c4660e636"
       },
-      "processing": "tools/cutout.py: flood-fill cutout, edge un-mixing from white, premultiplied downscale, 256-colour RGBA palette",
-      "checks": {
-        "asset_report_require_alpha": "passed",
-        "inspected_on_dark_neon_stage": "passed"
+      "processing": "tools/prepare_sprites.py: premultiplied LANCZOS downscale, WebP quality 90 with lossless alpha",
+      "status": "approved"
+    },
+    {
+      "id": "slime_b_strike_r",
+      "file": "assets/art/slime_b/strike_r.webp",
+      "use": "safe reveal, high kick",
+      "width": 1024,
+      "height": 1024,
+      "bytes": 142306,
+      "sha256": "a2b0d1d48aad8b7e97f96f3974e386e2b7887e18356f2827fd3d55a4a1b3e9a5",
+      "origin": {
+        "type": "ai-generated",
+        "generator": "Codex built-in GPT image_gen",
+        "based_on": "gpt_B_hoodie_chibi.png",
+        "source_file": "slime_b_strike_r.png",
+        "source_size": "1536x1536",
+        "source_sha256": "5127cb0db4b1f1a0496be64120f17c6a8100e48e25105994a9d98cbd309421b7"
       },
-      "status": "placeholder behind src/character_stage.js until a new character is chosen"
+      "processing": "tools/prepare_sprites.py: premultiplied LANCZOS downscale, WebP quality 90 with lossless alpha",
+      "status": "approved"
+    },
+    {
+      "id": "slime_b_flag_wink",
+      "file": "assets/art/slime_b/flag_wink.webp",
+      "use": "flag placed",
+      "width": 1024,
+      "height": 1024,
+      "bytes": 152776,
+      "sha256": "401495484f93ca5183a508696019abb09434dc1d3d468641a468eca14d4abb0b",
+      "origin": {
+        "type": "ai-generated",
+        "generator": "Codex built-in GPT image_gen",
+        "based_on": "gpt_B_hoodie_chibi.png",
+        "source_file": "slime_b_flag_wink.png",
+        "source_size": "1536x1536",
+        "source_sha256": "ded9ce57fe4bccdd5982c4427bd2897d8c7e3fa773fe475e7e33e231c503212c"
+      },
+      "processing": "tools/prepare_sprites.py: premultiplied LANCZOS downscale, WebP quality 90 with lossless alpha",
+      "status": "approved"
+    },
+    {
+      "id": "slime_b_fever",
+      "file": "assets/art/slime_b/fever.webp",
+      "use": "FEVER, chords and FEVER SCAN burst",
+      "width": 1024,
+      "height": 1024,
+      "bytes": 171566,
+      "sha256": "4b04c050fb64cb96734887e9599a587d7ffd875a018c74c7b84e71af96d9fc69",
+      "origin": {
+        "type": "ai-generated",
+        "generator": "Codex built-in GPT image_gen",
+        "based_on": "gpt_B_hoodie_chibi.png",
+        "source_file": "slime_b_fever.png",
+        "source_size": "1536x1536",
+        "source_sha256": "7b325f9bd413497659b96318444e31d984ce0fb60dd8256099d588db01e412fd"
+      },
+      "processing": "tools/prepare_sprites.py: premultiplied LANCZOS downscale, WebP quality 90 with lossless alpha",
+      "status": "approved"
+    },
+    {
+      "id": "slime_b_miss",
+      "file": "assets/art/slime_b/miss.webp",
+      "use": "BEAT BROKEN",
+      "width": 1024,
+      "height": 1024,
+      "bytes": 186022,
+      "sha256": "b1ed7aa8226d751575d6bd23b3b65037667701c774ddfddc5e9f31288a609759",
+      "origin": {
+        "type": "ai-generated",
+        "generator": "Codex built-in GPT image_gen",
+        "based_on": "gpt_B_hoodie_chibi.png",
+        "source_file": "slime_b_miss.png",
+        "source_size": "1536x1536",
+        "source_sha256": "6b5477fc0e3ac2966dae17b3e99a0d2995196874f93e50e9caa7bf7b5191eca2"
+      },
+      "processing": "tools/prepare_sprites.py: premultiplied LANCZOS downscale, WebP quality 90 with lossless alpha",
+      "status": "approved"
+    },
+    {
+      "id": "slime_b_victory",
+      "file": "assets/art/slime_b/victory.webp",
+      "use": "STAGE CLEAR encore",
+      "width": 1024,
+      "height": 1024,
+      "bytes": 131582,
+      "sha256": "d2e9f28e1a74ce5f74aeef06d82e7d68f3addedb37079fca7ffcd8a934afdbb7",
+      "origin": {
+        "type": "ai-generated",
+        "generator": "Codex built-in GPT image_gen",
+        "based_on": "gpt_B_hoodie_chibi.png",
+        "source_file": "slime_b_victory.png",
+        "source_size": "1536x1536",
+        "source_sha256": "1d63c3b5ddd229ba7155289be656feabf52fca88196e7f809b278ad716e9f45e"
+      },
+      "processing": "tools/prepare_sprites.py: premultiplied LANCZOS downscale, WebP quality 90 with lossless alpha",
+      "status": "approved"
+    },
+    {
+      "id": "slime_b_pet",
+      "file": "assets/art/slime_b/pet.webp",
+      "use": "free-flying companion",
+      "width": 384,
+      "height": 384,
+      "bytes": 19144,
+      "sha256": "4ff0ff10c78bb9e29f44e3f913be8fa22863a2c1ec8df3021ee7ed06a2d0350d",
+      "origin": {
+        "type": "ai-generated",
+        "generator": "Codex built-in GPT image_gen",
+        "based_on": "gpt_B_hoodie_chibi.png",
+        "source_file": "slime_b_pet.png",
+        "source_size": "1536x1536",
+        "source_sha256": "05128e21148c26fd416a7f157564bc658f62076ed4aa91db09d6bd572586cf62"
+      },
+      "processing": "tools/prepare_sprites.py: premultiplied LANCZOS downscale, WebP quality 90 with lossless alpha",
+      "status": "approved"
     }
   ],
   "generated_in_code": [
@@ -76,7 +181,8 @@
     {
       "file": "itch-cover.png",
       "from": [
-        "assets/art/mascot_fever.png",
+        "assets/art/slime_b/fever.webp",
+        "assets/art/slime_b/pet.webp",
         "tools/cover.html"
       ],
       "by": "tools/make_cover.mjs"
@@ -84,7 +190,7 @@
     {
       "file": "assets/previews/*.png",
       "by": "tests/e2e.test.mjs --shots",
-      "note": "08_act1_to_act4_evolution.png is a 2x2 sheet of the four act_candy_* shots"
+      "note": "07_character_rig_poses.png and 08_act1_to_act4_evolution.png are sheets of the pose_* and act_candy_* shots, assembled by tools/preview_sheets.py"
     }
   ],
   "fonts": "see THIRD_PARTY_NOTICES.md"
