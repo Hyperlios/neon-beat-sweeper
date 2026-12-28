@@ -77,6 +77,13 @@ export async function launch() {
       move: (x, y) => mouse('mouseMoved', x, y),
       click: async (x, y, button = 'left') => { await mouse('mouseMoved', x, y); await mouse('mousePressed', x, y, button, { left: 1, right: 2, middle: 4 }[button]); await mouse('mouseReleased', x, y, button); },
       tap: async (x, y, hold = 0) => { await s('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] }); if (hold) await sleep(hold); await s('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }); },
+      /** A finger that lands, moves through `steps` points and lifts. */
+      drag: async (x, y, dx, dy, steps = 8) => {
+        await s('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+        for (let i = 1; i <= steps; i++) { await s('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x + dx * i / steps, y: y + dy * i / steps }] }); await sleep(16); }
+        await s('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      },
+      touch: (type, x, y) => s('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] }),
       key: async (key, code = key, vk = key.length === 1 ? key.toUpperCase().charCodeAt(0) : { Enter: 13, Escape: 27, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40 }[key]) => { await s('Input.dispatchKeyEvent', { type: 'keyDown', key, code, windowsVirtualKeyCode: vk }); await s('Input.dispatchKeyEvent', { type: 'keyUp', key, code, windowsVirtualKeyCode: vk }); },
       size: (w, h, sc = scale, m = mobile) => s('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: sc, mobile: m }),
       shot: async () => Buffer.from((await s('Page.captureScreenshot', { format: 'png' })).data, 'base64'),

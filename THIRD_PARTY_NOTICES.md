@@ -23,6 +23,19 @@ These were read for ideas about board rules, constraint solving and no-guess gen
 | https://github.com/YYan99/no-guess-minesweeper | No licence file: all rights reserved, idea reference only |
 | https://github.com/Pseudoresearcher/no-guess-minesweeper | No licence file: all rights reserved, idea reference only |
 
+## Stage and character projects considered (no code included)
+
+Looked up on GitHub before the four-act stage and the character interface were built. Only the repository pages were checked: no source code was read, copied or bundled.
+
+| Project | Licence | Outcome |
+| --- | --- | --- |
+| https://github.com/pixijs/pixijs | MIT | Not needed: the stage is plain Canvas 2D |
+| https://github.com/guansss/pixi-live2d-display | MIT (Live2D's own Cubism SDK terms apply separately) | Candidate for a future character |
+| https://github.com/DragonBones/DragonBonesJS | MIT | Candidate for a future character |
+| https://github.com/EsotericSoftware/spine-runtimes | Spine Runtimes License (needs a Spine licence) | Not used |
+| https://github.com/Gregwar/zentris | MIT | Idea reference: a stage that evolves with play |
+| https://github.com/michaelybecker/tetris-dreams | No licence file: all rights reserved | Idea reference only |
+
 ## Character art
 
-The three mascot poses are AI-generated originals made for this project. See `assets/asset-manifest.json` in the source repository. The visual style takes cues from arcade rhythm games; no third-party characters, logos, music or artwork are used.
+The three mascot poses are placeholders until a new character is chosen. They are AI-generated originals made for this project. See `assets/asset-manifest.json` in the source repository. The visual style takes cues from arcade rhythm games; no third-party characters, logos, music or artwork are used.

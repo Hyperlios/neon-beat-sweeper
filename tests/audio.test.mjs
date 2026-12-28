@@ -47,9 +47,18 @@ const measure = async (id, wantWav) => {
   k.a.start(0); for (let t = 0; t < 360; t += 0.025) k.a.pump(t);
   const drift = Math.max(...kicks.map((t, i) => Math.abs(t - i * beat))) * 1000;
 
+  // 5. Next act: the sweep alone, called mid-bar, must climb and crash on a bar line.
+  const n = rig(bar * 4); n.a.start(0); let land = 0;
+  const [act] = await Promise.all([n.ctx.startRendering(), at(n.ctx, bar * 0.7, () => { land = n.a.transition(); })]);
+  const next = { land, off: Math.abs((land - n.a.startAt) / bar - Math.round((land - n.a.startAt) / bar)), bars: (land - bar * 0.7) / bar, all: level(act, 0, bar * 4), early: await band(act, land - bar * 0.9, land - bar * 0.6, 'highpass', 3000), late: await band(act, land - bar * 0.3, land - 0.03, 'highpass', 3000), crash: await band(act, land, land + 0.3, 'highpass', 5000), tail: await band(act, land + bar * 1.2, land + bar * 1.5, 'highpass', 5000) };
+  // 6. Phone unlock: resume and one silent frame, both inside the gesture.
+  const calls = [];
+  n.a.ctx = { state: 'interrupted', sampleRate: RATE, destination: {}, resume: () => { calls.push('resume'); return Promise.resolve(); }, createBuffer: (c, length) => { calls.push(`frames ${length}`); return {}; }, createBufferSource: () => ({ connect() {}, start() { calls.push('start'); } }) };
+  n.a.unlock();
+
   let wav = null;
-  if (wantWav) { let s = ''; for (const b of [mix, stop, clear]) { const l = b.getChannelData(0), r = b.getChannelData(1), o = new Int16Array(l.length * 2); for (let i = 0; i < l.length; i++) { o[i * 2] = Math.max(-1, Math.min(1, l[i])) * 32767; o[i * 2 + 1] = Math.max(-1, Math.min(1, r[i])) * 32767; } const u = new Uint8Array(o.buffer); for (let i = 0; i < u.length; i += 32768) s += String.fromCharCode(...u.subarray(i, i + 32768)); } wav = btoa(s); }
-  return { parts, miss, win, kicks: kicks.length, drift, wav };
+  if (wantWav) { let s = ''; for (const b of [mix, stop, clear, act]) { const l = b.getChannelData(0), r = b.getChannelData(1), o = new Int16Array(l.length * 2); for (let i = 0; i < l.length; i++) { o[i * 2] = Math.max(-1, Math.min(1, l[i])) * 32767; o[i * 2 + 1] = Math.max(-1, Math.min(1, r[i])) * 32767; } const u = new Uint8Array(o.buffer); for (let i = 0; i < u.length; i += 32768) s += String.fromCharCode(...u.subarray(i, i + 32768)); } wav = btoa(s); }
+  return { parts, miss, win, next, calls, kicks: kicks.length, drift, wav };
 };
 
 let passed = 0; const failures = [];
@@ -61,7 +70,7 @@ await Promise.all(['candy', 'cyber', 'starlight'].map(async (id) => {
     await page.goto(`${server.url}?qa&seed=1`);
     const r = await page.run(measure, id, !!wavs);
     if (wavs) { const pcm = Buffer.from(r.wav, 'base64'), h = Buffer.alloc(44); h.write('RIFF'); h.writeUInt32LE(36 + pcm.length, 4); h.write('WAVEfmt ', 8); h.writeUInt32LE(16, 16); h.writeUInt16LE(1, 20); h.writeUInt16LE(2, 22); h.writeUInt32LE(44100, 24); h.writeUInt32LE(176400, 28); h.writeUInt16LE(4, 32); h.writeUInt16LE(16, 34); h.write('data', 36); h.writeUInt32LE(pcm.length, 40); await writeFile(join(wavs, `${id}.wav`), Buffer.concat([h, pcm])); }
-    const p = r.parts, all = [...p, r.miss.all, r.win.all];
+    const p = r.parts, all = [...p, r.miss.all, r.win.all, r.next.all];
     ok('no clipped or invalid samples', all.every((x) => !x.over && !x.bad), all.map((x) => [x.peak, x.over]));
     ok('kick and bass are loud from the first bar', p[0].rms > -24, p[0]);
     ok('hats and claps add highs', p[1].high > p[0].high + 6, [p[0].high, p[1].high]);
@@ -71,6 +80,9 @@ await Promise.all(['candy', 'cyber', 'starlight'].map(async (id) => {
     ok('record stop closes the highs', r.miss.late < r.miss.early - 12, r.miss);
     ok('record stop ends in silence', r.miss.tail < -50, r.miss.tail);
     ok('fanfare is audible and fades', r.win.all.rms > -24 && r.win.tail < r.win.all.rms - 15, r.win);
+    ok('act change lands on a bar line within two bars', r.next.off < 1e-6 && r.next.bars > 0.35 && r.next.bars < 2, r.next);
+    ok('act change climbs, crashes and clears', r.next.late > r.next.early + 6 && r.next.crash > -45 && r.next.tail < r.next.crash - 12, r.next);
+    ok('unlock resumes and plays one silent frame in the gesture', r.calls.join() === 'resume,frames 1,start', r.calls);
     ok('no drift in six minutes', r.kicks > 700 && r.drift < 0.001, [r.kicks, r.drift]);
     ok('no page errors', !page.problems.length, page.problems);
     console.log(`${id.padEnd(9)} rms ${p.map((x) => x.rms).join(' ')} | peak ${p.map((x) => x.peak).join(' ')} | miss ${r.miss.all.peak} | win ${r.win.all.peak}/${r.win.all.rms} dBFS | drift ${r.drift.toExponential(1)} ms`);

@@ -14,7 +14,7 @@
 html, body { height: 100%; }
 body {
   margin: 0; background: #12062B; color: var(--text); font: 600 15px/1.35 var(--display); font-synthesis: none;
-  -webkit-tap-highlight-color: transparent; -webkit-user-select: none; user-select: none; overflow-x: hidden;
+  -webkit-tap-highlight-color: transparent; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; overflow-x: hidden;
 }
 button { font: inherit; color: inherit; border: 0; background: none; padding: 0; cursor: pointer; touch-action: manipulation; }
 h1, h2, p, dl, dd { margin: 0; }
@@ -26,7 +26,7 @@ output { font-variant-numeric: tabular-nums; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); top: 0; left: 0; }
 svg { width: 1.25em; height: 1.25em; fill: currentColor; flex: none; }
 
-#app { position: relative; z-index: 1; min-height: 100%; height: 100dvh; display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 10px; padding: 14px 24px 16px; }
+#app { position: relative; z-index: 1; min-height: 100%; height: 100vh; height: 100dvh; display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 10px; padding: 14px 24px 16px; }
 
 /* top bar */
 .topbar { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 18px; }
@@ -110,8 +110,12 @@ kbd { font: 600 12px/1 var(--display); padding: 3px 7px; border-radius: 5px; bac
 .layer::before { content: ""; width: 100%; height: 10px; border-radius: 4px; background: var(--ink); transform: skewX(-18deg); transition: background-color .2s; }
 .layer.on { color: #fff; }
 .layer.on::before { background: color-mix(in srgb, var(--c1), var(--c3) var(--mix)); }
-.board-area { position: relative; width: 100%; min-height: 0; display: grid; place-items: center; }
-#board { display: block; touch-action: manipulation; cursor: pointer; border-radius: 12px; -webkit-touch-callout: none; }
+.board-area { position: relative; width: 100%; min-height: 0; display: grid; place-items: center; touch-action: none; }
+.board-area.zoomed { place-items: start; overflow: hidden; border-radius: 12px; }
+.zoom { display: flex; align-items: center; gap: 5px; min-width: 66px; min-height: 40px; justify-content: center; border-radius: 9px; border: 3px solid var(--ink); background: var(--panel); color: #fff; font: italic 900 15px/1 var(--display); transform: skewX(var(--skew)); }
+.zoom svg { width: 16px; height: 16px; fill: currentColor; }
+.zoom[aria-pressed="true"] { background: var(--c2); color: var(--ink); }
+#board { display: block; touch-action: none; cursor: pointer; border-radius: 12px; -webkit-touch-callout: none; }
 .hint { position: absolute; left: 50%; bottom: 50%; translate: -50% 50%; pointer-events: none; background: var(--ink); padding: 11px 26px; border-radius: 10px; transform: skewX(var(--skew)); font-size: 18px; white-space: nowrap; box-shadow: 0 0 0 3px var(--c1); transition: opacity .15s; }
 .hint.gone { opacity: 0; }
 .modes { display: flex; background: var(--ink); border-radius: 12px; padding: 4px; transform: skewX(var(--skew)); }
@@ -168,7 +172,9 @@ kbd { font: 600 12px/1 var(--display); padding: 3px 7px; border-radius: 5px; bac
 }
 
 @media (max-width: 860px) {
-  #app { height: auto; min-height: 100dvh; grid-template-rows: auto 1fr; gap: 8px; padding: 10px 12px 12px; }
+  :root { --top: max(8px, env(safe-area-inset-top)); --bottom: max(8px, env(safe-area-inset-bottom)); }
+  html, body { overflow: hidden; overscroll-behavior: none; }
+  #app { min-height: 0; gap: 7px; padding: var(--top) max(12px, env(safe-area-inset-right)) var(--bottom) max(12px, env(safe-area-inset-left)); }
   .topbar { grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
   .tracks { grid-column: 1 / -1; grid-row: 2; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; }
   .track { padding: 5px 9px; min-height: 48px; grid-template-columns: minmax(0, 1fr); align-content: center; }
@@ -181,8 +187,9 @@ kbd { font: 600 12px/1 var(--display); padding: 3px 7px; border-radius: 5px; bac
   #volume { display: none; }
   .tools { gap: 6px; }
   .tool { min-width: 40px; height: 40px; }
-  main { grid-template-columns: minmax(0, 1fr); gap: 8px; grid-template-rows: auto 1fr; }
-  .stage { grid-template: "score slot combo" minmax(150px, 21dvh) "fever fever fever" auto / minmax(0, 1fr) 160px minmax(0, 1fr); gap: 6px 4px; }
+  main { grid-template-columns: minmax(0, 1fr); gap: 7px; grid-template-rows: auto minmax(0, 1fr); }
+  /* The stage takes what a full-width board leaves over, so every phone is filled exactly. */
+  .stage { grid-template: "score slot combo" clamp(100px, 100dvh - 100vw - 238px - var(--top) - var(--bottom), 25dvh) "fever fever fever" auto / minmax(0, 1fr) 160px minmax(0, 1fr); gap: 6px 4px; }
   .score { min-width: 0; align-self: center; padding: 7px 14px 7px 12px; }
   .score-value { font-size: 25px; }
   .combo { align-self: center; justify-self: center; flex-direction: column; align-items: center; gap: 2px; font-size: 16px; padding: 0; }
@@ -197,9 +204,16 @@ kbd { font: 600 12px/1 var(--display); padding: 3px 7px; border-radius: 5px; bac
   .layer { font-size: 11px; }
   .stat .label { display: none; }
   .stat output { font-size: 22px; }
-  .play { align-content: start; grid-template-rows: auto auto auto; }
+  .play { gap: 7px; }
+  .fever { grid-template-columns: minmax(0, 1fr); }
+  .fever-bar { height: 26px; }
+  .fever-bar span { font-size: 14px; }
+  .hud:has(.zoom:not([hidden])) .layer { font-size: 0; min-width: 0; min-height: 14px; }
+  .controls .btn, .modes button { min-height: 48px; }
+  .controls .btn { padding: 4px 12px; font-size: 16px; }
+  .controls .scan { white-space: normal; width: 84px; line-height: .95; font-size: 15px; }
   .modes { flex: 1; }
-  .modes button { flex: 1; min-width: 0; padding: 0 8px; }
+  .modes button { flex: 1; min-width: 0; padding: 0 6px; gap: 5px; }
   .card { grid-template-columns: minmax(0, 1fr); }
   .card-rank { clip-path: polygon(0 0, 100% 0, 100% 78%, 0 100%); padding: 18px 14px 34px; }
   .card-rank b, .card-rank b.long { font-size: 104px; }
@@ -208,6 +222,18 @@ kbd { font: 600 12px/1 var(--display); padding: 3px 7px; border-radius: 5px; bac
   .rules { padding: 18px 18px 20px; }
   .rule-list { gap: 9px 14px; margin: 14px 0; }
   .hint { font-size: 16px; padding: 10px 20px; }
+}
+@media (max-width: 860px) and (max-height: 720px) {
+  .topbar { gap: 6px 8px; }
+  .track { min-height: 40px; padding: 3px 9px; }
+  .tool { height: 36px; }
+  .controls .btn, .modes button { min-height: 44px; }
+}
+/* A phone on its side has no room for everything at once: the page scrolls beside the board. */
+@media (max-width: 860px) and (max-height: 520px) {
+  html, body { overflow: auto; }
+  #app { height: auto; min-height: 100dvh; }
+  .board-area { height: 340px; }
 }
 @media (max-width: 350px) { .logo-cn { display: none; } .logo-en b { display: block; } }
 @media (max-height: 560px) and (min-width: 861px) { #app { height: auto; } .board-area { min-height: 440px; } }

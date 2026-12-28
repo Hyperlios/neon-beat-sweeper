@@ -1,7 +1,10 @@
 // node tests/engine.test.mjs — 600 boards (200 per track) plus rule, scoring and copy checks.
 import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
 import * as E from '../src/engine.js';
 import { STRINGS } from '../src/i18n.js';
+import { World, ACT_AT, actAt, wakeAt } from '../src/world.js';
+import { CharacterStage, STATES } from '../src/character_stage.js';
 
 const { TRACKS, RULES, Game, deduce } = E;
 const neighbours = (cols, rows, i) => E.neighbours(cols, rows)[i];
@@ -166,6 +169,47 @@ test('slow scan runs still reach the B and A ranks', () => {
   for (let r = 0; r <= 100; r++) { ranks.add(E.rankFor(r, false)); ranks.add(E.rankFor(r, true)); }
   assert.deepEqual([...ranks].sort(), ['A', 'B', 'S', 'S+']);
 });
+test('opening: the first tap stays inside the first act', () => {
+  const worst = TRACKS.map((track) => {
+    let max = 0;
+    for (let seed = 1; seed <= PER_TRACK; seed++) {
+      const g = new Game(track, seed); g.sweep(Math.floor(g.rows / 2) * g.cols + Math.floor(g.cols / 2), false);
+      max = Math.max(max, g.progress);
+    }
+    assert.ok(max <= RULES.opening + 1e-9, `${track.id} opened ${max}`); return max.toFixed(2);
+  });
+  return `worst ${worst.join(' / ')}`;
+});
+test('acts: four acts at 0 / 25 / 55 / 82 %, FEVER always plays Act IV', () => {
+  assert.deepEqual(ACT_AT, [0, 0.25, 0.55, 0.82]);
+  for (const [p, act] of [[0, 0], [0.249, 0], [0.25, 1], [0.549, 1], [0.55, 2], [0.819, 2], [0.82, 3], [1, 3]]) assert.equal(actAt(p), act, `progress ${p}`);
+  for (let p = 0; p <= 1; p += 0.1) assert.equal(actAt(p, true), 3);
+});
+test('acts: the world wakes up steadily and never goes back during a run', () => {
+  for (const track of TRACKS) {
+    const w = new World(); w.setTrack(track); let act = 0, wake = 0;
+    for (let p = 0; p <= 1.0001; p += 0.005) { w.setProgress(Math.min(1, p), false); assert.ok(w.act >= act && w.wakeTo >= wake && w.wakeTo <= 1, `${track.id} ${p}`); act = w.act; wake = w.wakeTo; }
+    assert.equal(act, 3); assert.ok(wakeAt(0) < 0.05 && wakeAt(0.82) > 0.99);
+    for (const lang of ['zh', 'en']) { assert.equal(STRINGS[lang].acts[track.id].length, 4); assert.equal(new Set(STRINGS[lang].acts[track.id]).size, 4); }
+  }
+});
+test('character: hold states stay, moves pass, unknown states are refused', () => {
+  const seen = []; class Probe extends CharacterStage { enter(s, before) { seen.push(`${before}>${s}`); } move(s, t, d) { seen.push(`${s}:${d.power ?? ''}`); } }
+  const c = new Probe();
+  c.trigger('COMBO_SMASH', 0, { power: 0.5 }); assert.equal(c.hold, 'IDLE_GROOVE'); assert.equal(c.last, 'COMBO_SMASH');
+  c.trigger('FEVER_DANCE', 1); c.trigger('FEVER_DANCE', 2); c.trigger('STRIKE_LEFT', 3); assert.equal(c.hold, 'FEVER_DANCE'); c.reset(4);
+  assert.deepEqual(seen, ['COMBO_SMASH:0.5', 'IDLE_GROOVE>FEVER_DANCE', 'STRIKE_LEFT:', 'FEVER_DANCE>IDLE_GROOVE']);
+  assert.throws(() => c.trigger('MOONWALK', 5), /unknown character state/);
+  return `${Object.keys(STATES).length} states`;
+});
+test('fonts: every "NBS …" family the code draws with is declared in styles.css', () => {
+  const root = new URL('..', import.meta.url);
+  const declared = new Set([...readFileSync(new URL('styles.css', root), 'utf8').matchAll(/@font-face\s*{[^}]*font-family:\s*"([^"]+)"/g)].map((m) => m[1]));
+  const used = readdirSync(new URL('src/', root)).filter((f) => f.endsWith('.js')).flatMap((f) => [...readFileSync(new URL(`src/${f}`, root), 'utf8').matchAll(/"(NBS [^"]+)"/g)].map((m) => [f, m[1]]));
+  assert.ok(used.length >= 4); for (const [f, name] of used) assert.ok(declared.has(name), `${f}: ${name}`);
+  return [...declared].join(', ');
+});
+
 test('copy: zh and en have the same keys, shapes and no blanks', () => {
   const walk = (a, b, path) => {
     assert.equal(typeof a, typeof b, path);

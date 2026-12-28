@@ -90,12 +90,19 @@ export class AudioEngine {
 
   /** Must be called from a user gesture. Safe to call repeatedly. */
   unlock() {
-    if (this.ctx) { if (this.ctx.state !== 'running') this.ctx.resume().catch(() => {}); return true; }
+    if (this.ctx) { if (this.ctx.state !== 'running') this.wake(); return true; }
     const Ctx = globalThis.AudioContext || globalThis.webkitAudioContext;
     if (!Ctx) return false;
     try { this.build(new Ctx({ latencyHint: 'interactive' })); } catch { return false; }
-    this.ctx.resume?.().catch(() => {});
+    this.wake();
     return true;
+  }
+  /** Must run inside the gesture itself: resume, plus one silent frame, which is what opens the output on iOS. */
+  wake() {
+    this.ctx.resume?.()?.catch?.(() => {});
+    const s = this.ctx.createBufferSource();
+    s.buffer = this.ctx.createBuffer(1, 1, this.ctx.sampleRate);
+    s.connect(this.ctx.destination); s.start(0);
   }
 
   build(ctx) {
@@ -382,6 +389,24 @@ export class AudioEngine {
     f.frequency.setValueAtTime(700, t); f.frequency.exponentialRampToValueAtTime(9000, t + 0.4);
     this.burst(t, 0.9, f);
     [0, 2, 4, 5, 7, 9].forEach((n, i) => this.chime(t + 0.05 + i * 0.05, pool[Math.min(n + 2, pool.length - 1)], 0.2));
+  }
+  /** Into the next act: a filtered sweep that climbs through one bar and lands on the bar line as a crash. */
+  transition() {
+    if (!this.ctx || !this.playing) return 0;
+    const now = this.ctx.currentTime, bar = this.beat * 4;
+    let land = this.startAt + Math.ceil((now - this.startAt) / bar) * bar;
+    if (land - now < this.beat * 1.5) land += bar; // too close to breathe in: take the bar after
+    const t = Math.max(now, land - bar), dur = land - t;
+    const up = this.ctx.createGain(); up.connect(this.sfx);
+    up.gain.setValueAtTime(0.0001, t); up.gain.exponentialRampToValueAtTime(0.2, land - 0.03); up.gain.linearRampToValueAtTime(0.0001, land + 0.02);
+    const f = this.filter('bandpass', 380, 1.6, up);
+    f.frequency.setValueAtTime(380, t); f.frequency.exponentialRampToValueAtTime(7600, land);
+    this.burst(t, dur + 0.03, f);
+    const crash = this.env(land, 0.22, 0.004, 1.3, this.sfx); crash.connect(this.reverb);
+    this.burst(land, 1.35, this.filter('highpass', 4200, 0.6, crash));
+    const pool = this.notePool();
+    [0, 2, 4, 7].forEach((n, i) => this.chime(land + i * 0.03, pool[Math.min(n + 2, pool.length - 1)], 0.13));
+    return land;
   }
   laser() {
     if (!this.ctx) return;

@@ -9,7 +9,7 @@ export const TRACKS = [
     colors: ['#FFD13B', '#FF2E63', '#8E5BFF'], bg: ['#3A0B3C', '#160B2E'] },
 ];
 
-export const RULES = { cell: 10, perNumber: 5, onBeat: 50, lockBonus: 30, pureBonus: 1000, timeBonus: 10, beatWindow: 0.17, maxAttempts: 400 };
+export const RULES = { cell: 10, perNumber: 5, onBeat: 50, lockBonus: 30, pureBonus: 1000, timeBonus: 10, beatWindow: 0.17, maxAttempts: 2000, opening: 0.24, openingTries: 1500 };
 
 export function makeRng(seed) {
   let a = seed >>> 0;
@@ -162,6 +162,10 @@ export function generate({ cols, rows, mines }, first, rng) {
       mine[pool[k]] = 1;
     }
     number = numbersFor(cols, rows, mine);
+    // A first tap that clears half the board would skip a whole act of the show, so deal again.
+    // Only a preference: a provable board matters more, so it lapses if the search runs long.
+    const opening = flood(near, number, () => false, [first]).length / (cols * rows - mines);
+    if (opening > RULES.opening && attempts <= RULES.openingTries) continue;
     solved = solvable(cols, rows, mines, number, first);
   }
   return { mine, number, attempts, solved };

@@ -2,6 +2,8 @@ import { TRACKS, Game, isOnBeat, deduce } from './engine.js';
 import { AudioEngine } from './audio.js';
 import { BoardView } from './board.js';
 import { Stage } from './stage.js';
+import { actAt } from './world.js';
+import { PosterCharacter as Character } from './character_poster.js'; // the one line to change for a new character
 import { STRINGS } from './i18n.js';
 
 const $ = (id) => document.getElementById(id);
@@ -15,13 +17,7 @@ const save = { best: {}, lang: /^zh/i.test(navigator.language) ? 'zh' : 'en', vo
 try { Object.assign(save, JSON.parse(localStorage.getItem(KEY) || '{}')); } catch { /* private mode */ }
 const store = () => { try { localStorage.setItem(KEY, JSON.stringify(save)); } catch { /* private mode */ } };
 
-const loadImage = (name) => new Promise((ok, fail) => {
-  const img = new Image();
-  img.onload = () => ok(img); img.onerror = () => fail(new Error(`missing art: ${name}`));
-  img.src = new URL(`../assets/art/mascot_${name}.png`, import.meta.url).href;
-});
-
-const [groove, fever, miss] = await Promise.all(['groove', 'fever', 'miss'].map(loadImage));
+const character = await Character.load();
 await Promise.race([
   Promise.all([document.fonts.load('italic 900 20px "NBS Kanit"'), document.fonts.load('600 14px "NBS Kanit"'), document.fonts.load('16px "NBS Display CN"', '节')]),
   new Promise((ok) => setTimeout(ok, 2500)),
@@ -29,9 +25,12 @@ await Promise.race([
 
 const audio = new AudioEngine();
 const board = new BoardView(canvas);
-const stage = new Stage($('back'), $('fx'), { groove, fever, miss });
+const stage = new Stage($('back'), $('fx'), character);
 
 let game, track, mode = 'sweep', touch = null, last = performance.now(), feverUntil = 0, shownScore = 0, resultTimer = 0, feverOn = false, second = -1, pulseOn = false, shoutEnd = 0, shoutWeight = 0;
+// The act on stage, the acts already announced this run, and the magnified view for small screens.
+let actNow = -1, seen = new Set(), zoom = 1, pan = { x: 0, y: 0 };
+const HOLD = 260, SLIP = 10, ZOOM = 1.5;
 const T = () => STRINGS[save.lang];
 const clock = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 const beatMs = () => 60000 / track.bpm;
@@ -46,6 +45,7 @@ function applyLanguage() {
   $('volume').setAttribute('aria-label', t.volume);
   $('help').setAttribute('aria-label', t.rules);
   $('modes').setAttribute('aria-label', t.modeLabel);
+  $('zoom').setAttribute('aria-label', t.zoomLabel);
   $('tracks').setAttribute('aria-label', t.trackLabel);
   $('layers').setAttribute('aria-label', t.layersLabel);
   canvas.setAttribute('aria-label', t.boardLabel);
@@ -106,7 +106,8 @@ function newGame(index = TRACKS.indexOf(track)) {
   shownScore = 0; feverUntil = shoutEnd = 0; second = -1; touch = null;
   $('result').hidden = $('broken').hidden = true;
   $('hint').classList.remove('gone');
-  stage.clearEffects(); stage.setPose('groove', performance.now());
+  stage.clearEffects(); stage.world.reset(); character.reset(performance.now());
+  actNow = -1; seen.clear(); zoom = 1;
   audio.stop(); audio.setTrack(track); audio.setProgress(0, false);
   board.reset(game);
   if (changed) {
@@ -123,15 +124,53 @@ function layout() {
   if (!game) return;
   app.style.transform = '';
   const wide = innerWidth > 860;
-  const w = area.clientWidth;
-  const h = wide ? area.clientHeight : Infinity;
-  board.layout(Math.floor(Math.max(240, Math.min(w, h * track.cols / track.rows))));
-  document.documentElement.style.setProperty('--board-w', canvas.style.width);
+  // On a phone FEVER SCAN sits in the thumb row; on a desktop it stays beside its meter.
+  const home = wide ? $('fever') : $('modes').parentElement;
+  if ($('scan').parentElement !== home) home.insertBefore($('scan'), wide ? null : $('retry'));
+  const canZoom = innerWidth < 520 && track.cols >= 15;
+  if (!canZoom) zoom = 1;
+  $('zoom').hidden = !canZoom;
+  $('zoom').setAttribute('aria-pressed', String(zoom > 1));
+  $('zoomText').textContent = zoom > 1 ? '1.5×' : '1×';
+  area.classList.toggle('zoomed', zoom > 1);
+  const w = area.clientWidth, h = area.clientHeight;
+  const size = Math.floor(Math.max(200, Math.min(w, h * track.cols / track.rows)));
+  document.documentElement.style.setProperty('--board-w', `${size}px`);
+  board.layout(Math.floor(size * zoom));
+  movePan(0, 0);
   placeStage(wide);
+}
+function movePan(dx, dy) {
+  if (zoom === 1) { canvas.style.transform = ''; return; }
+  const limit = (v, inner, outer) => Math.max(0, Math.min(v, inner - outer));
+  pan.x = limit(pan.x - dx, canvas.offsetWidth, area.clientWidth);
+  pan.y = limit(pan.y - dy, canvas.offsetHeight, area.clientHeight);
+  canvas.style.transform = `translate(${-pan.x}px,${-pan.y}px)`;
+}
+function toggleZoom() {
+  zoom = zoom > 1 ? 1 : ZOOM;
+  layout();
+  pan = { x: (canvas.offsetWidth - area.clientWidth) / 2, y: (canvas.offsetHeight - area.clientHeight) / 2 };
+  movePan(0, 0);
 }
 function placeStage(wide = innerWidth > 860) {
   const s = $('slot').getBoundingClientRect(), p = $('stage').getBoundingClientRect();
+  stage.titleAt = wide ? { x: p.x, y: s.y + 10 } : { x: p.x, y: s.bottom - 26 };
   stage.layout({ w: innerWidth, h: innerHeight, slot: { x: s.x, y: s.y, w: s.width, h: s.height }, wide, edge: p.right });
+}
+// Clearing the board carries the world from act to act; each new act is named once per run.
+// FEVER only gives a glimpse of the finale: a held charge must not skip the acts in between.
+function followAct(now) {
+  stage.world.setProgress(game.progress, game.state === 'won' || (game.state === 'playing' && now < feverUntil));
+  if (game.state !== 'playing' && game.state !== 'won') return;
+  const next = actAt(game.progress, game.state === 'won');
+  if (next === actNow) return;
+  const first = actNow < 0;
+  actNow = next;
+  if (seen.has(next)) return;
+  seen.add(next);
+  stage.actTitle(now, next, T().acts[track.id][next], T().actNo[next]);
+  if (!first && game.state === 'playing') audio.transition();
 }
 function act(kind, i, onBeat) {
   if (i < 0 || !game.live) return;
@@ -145,12 +184,12 @@ function scan() {
   if (!game.fever || game.state !== 'playing') return;
   audio.laser();
   const t = performance.now();
-  feverUntil = t + beatMs() * 8; // the light show outlives the charge by two bars
+  feverUntil = Math.max(feverUntil, t + beatMs() * 8); // the light show outlives the charge by two bars
   handle(game.scan(), t);
 }
 function handle(event, t) {
   board.play(event, t);
-  const { heart, slot } = stage, big = Math.min(58, 26 + slot.h * 0.09);
+  const { heart, slot } = stage, big = stage.wide ? Math.min(58, 26 + slot.h * 0.09) : Math.min(31, 16 + slot.h * 0.08);
   // One headline at a time; a bigger moment is never covered by a smaller one.
   const shout = (text, { weight = 1, ...options } = {}) => {
     if (t < shoutEnd && weight < shoutWeight) return;
@@ -172,26 +211,28 @@ function handle(event, t) {
       else if (event.combo && event.combo % 8 === 0 && !event.scan) shout(`CHAIN ×${event.combo}!`);
     }
     if (n >= 5) {
-      stage.excite(Math.min(1, n / 24)); stage.burst(t, heart.x, heart.y, Math.min(34, 10 + n), 420);
+      if (!event.scan) character.trigger('COMBO_SMASH', t, { power: Math.min(1, n / 24) });
+      stage.burst(t, heart.x, heart.y, Math.min(34, 10 + n), 420);
       stage.ring(t, heart.x, heart.y, slot.h * 0.55, track.colors[1]); stage.ring(t + 90, heart.x, heart.y, slot.h * 0.7, track.colors[2]);
-    } else stage.excite(0.12);
+    } else if (!event.scan) character.trigger(event.origin % track.cols < track.cols / 2 ? 'STRIKE_LEFT' : 'STRIKE_RIGHT', t);
     if (event.feverStart) {
-      audio.riser(); stage.setPose('fever', t); stage.excite(1);
+      audio.riser(); character.trigger('FEVER_DANCE', t);
+      feverUntil = t + beatMs() * 16;
       stage.burst(t, heart.x, heart.y, 60, 620, RAINBOW); stage.ring(t, heart.x, heart.y, slot.h * 0.9, '#FFFFFF', 800);
       shout('FEVER MODE!!', { size: big * 1.1, life: 1500, weight: 3 });
     }
-  } else if (event.type === 'lock') { audio.lock(true); } else if (event.type === 'unlock') audio.lock(false);
+  } else if (event.type === 'lock') { audio.lock(true); character.trigger('FLAG_WINK', t); } else if (event.type === 'unlock') audio.lock(false);
   if (event.type === 'scan') { const p = board.centre(event.i); setTimeout(() => { stage.ring(performance.now(), p.x, p.y, 70, '#FFFFFF', 520); audio.lock(true); }, 420); }
-  if (event.type === 'scan' || event.scan) { stage.excite(1); shout('LOCK ON!', { weight: 3 }); }
+  if (event.type === 'scan' || event.scan) { character.trigger('FEVER_SCAN_ULT', t); shout('LOCK ON!', { weight: 3 }); }
   if (event.type === 'miss') {
     const p = board.centre(event.i);
-    audio.miss(); stage.setPose('miss', t); stage.shake(16, t); stage.shatter(t, p.x, p.y);
+    stage.calls.length = 0; stage.title = null; // nothing cheers over a broken beat
+    audio.miss(); character.trigger('MISS_RECOIL', t); stage.shake(16, t); stage.shatter(t, p.x, p.y);
     $('broken').hidden = false;
     announce(T().missed);
-    if (innerWidth <= 860) scrollTo({ top: 0, behavior: 'smooth' });
   }
   if (event.win) {
-    audio.win(); stage.setPose('fever', t); stage.excite(1); stage.confetti(t);
+    audio.win(); character.trigger('VICTORY_ENCORE', t); stage.confetti(t);
     shout('STAGE CLEAR!', { life: 1500, size: big * 1.05, weight: 4 });
     const old = save.best[track.id]?.score || 0;
     game.newBest = game.score > old;
@@ -199,6 +240,13 @@ function handle(event, t) {
     game.best = Math.max(old, game.score);
     $('best').textContent = game.best.toLocaleString('en-US');
     resultTimer = setTimeout(() => { fillResult(); $('result').hidden = false; $('next').focus({ preventScroll: true }); }, 1500);
+  }
+  // Every move is answered by the world behind it, starting from the tile that was touched.
+  const n = event.cells?.length || 0;
+  const kind = event.win ? 'win' : event.type === 'miss' ? 'miss' : event.type === 'scan' || event.scan ? 'scan' : event.type === 'lock' ? 'lock' : event.type === 'open' ? (n >= 5 ? 'chain' : 'open') : '';
+  if (kind) {
+    const p = board.centre(event.origin ?? event.i);
+    stage.react(kind, t, { x: p.x, y: p.y, power: Math.min(1, n / 24) });
   }
   audio.setProgress(game.progress, game.fever);
   refresh(); showLayers();
@@ -252,31 +300,45 @@ canvas.addEventListener('pointerdown', (e) => {
     if (e.button === 2) act('lock', i, onBeat); else if (e.button === 0) { board.press = i; act(mode, i, onBeat); }
     return;
   }
-  clearTimeout(touch?.timer);
+  if (touch) { endTouch(); return; } // a second finger is never a move
   board.press = i;
-  touch = { i, x: e.clientX, y: e.clientY, onBeat, timer: setTimeout(() => {
-    if (!touch) return;
-    touch = null; board.press = -1;
+  touch = { id: e.pointerId, i, x: e.clientX, y: e.clientY, onBeat, panning: false, timer: 0 };
+  canvas.setPointerCapture?.(e.pointerId);
+  // Holding a closed tile fills a ring around the finger; when it is full the star is locked.
+  if (i < 0 || !game.live || game.open[i]) return;
+  stage.setCharge({ t: performance.now(), x: e.clientX, y: e.clientY, life: HOLD });
+  touch.timer = setTimeout(() => {
+    if (touch?.i !== i) return;
+    touch.done = true; board.press = -1;
     act('lock', i, onBeat); navigator.vibrate?.(18);
-  }, 360) };
+  }, HOLD);
 });
+function endTouch() {
+  clearTimeout(touch?.timer);
+  if (touch && !touch.done) stage.setCharge(null);
+  touch = null; board.press = -1;
+}
 canvas.addEventListener('pointermove', (e) => {
-  if (e.pointerType === 'mouse') board.hover = board.cellAt(e.clientX, e.clientY);
-  else if (touch && Math.hypot(e.clientX - touch.x, e.clientY - touch.y) > 12) { clearTimeout(touch.timer); touch = null; board.press = -1; }
+  if (e.pointerType === 'mouse') { board.hover = board.cellAt(e.clientX, e.clientY); return; }
+  if (!touch || touch.id !== e.pointerId || touch.done) return;
+  if (!touch.panning && Math.hypot(e.clientX - touch.x, e.clientY - touch.y) <= SLIP) return;
+  if (zoom === 1) { endTouch(); return; }
+  if (!touch.panning) { touch.panning = true; clearTimeout(touch.timer); stage.setCharge(null); board.press = -1; }
+  movePan(e.clientX - touch.x, e.clientY - touch.y);
+  touch.x = e.clientX; touch.y = e.clientY;
 });
 canvas.addEventListener('pointerup', (e) => {
   board.press = -1;
-  if (e.pointerType === 'mouse' || !touch) return;
-  clearTimeout(touch.timer);
-  const { i, onBeat } = touch; touch = null;
-  act(mode, i, onBeat);
+  if (e.pointerType === 'mouse' || touch?.id !== e.pointerId) return;
+  const { i, onBeat, panning, done } = touch;
+  endTouch();
+  if (!panning && !done) act(mode, i, onBeat);
 });
-canvas.addEventListener('pointercancel', () => { clearTimeout(touch?.timer); touch = null; board.press = -1; });
+canvas.addEventListener('pointercancel', endTouch);
 canvas.addEventListener('pointerleave', () => { board.hover = board.press = -1; });
-// Browsers only let sound start from a real gesture: a mouse press, a finger lifting, or a key.
-addEventListener('pointerdown', (e) => { if (e.pointerType === 'mouse') audio.unlock(); }, true);
-addEventListener('pointerup', () => audio.unlock(), true);
-addEventListener('keydown', () => audio.unlock(), true);
+// Browsers only let sound start inside a real gesture, and they disagree on which event counts (iOS wants
+// the touch itself), so every one of them asks; unlock() does nothing once the sound is running.
+for (const type of ['touchstart', 'touchend', 'pointerdown', 'pointerup', 'keydown']) addEventListener(type, () => audio.unlock(), { capture: true, passive: true });
 addEventListener('contextmenu', (e) => e.preventDefault());
 
 addEventListener('keydown', (e) => {
@@ -304,6 +366,7 @@ addEventListener('keydown', (e) => {
 
 $('modes').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) setMode(b.dataset.mode); });
 $('scan').onclick = scan;
+$('zoom').onclick = toggleZoom;
 $('retry').onclick = $('brokenRetry').onclick = $('again').onclick = () => { newGame(); canvas.focus({ preventScroll: true }); };
 $('next').onclick = () => { newGame((TRACKS.indexOf(track) + 1) % TRACKS.length); canvas.focus({ preventScroll: true }); };
 $('review').onclick = () => { $('result').hidden = true; canvas.focus({ preventScroll: true }); };
@@ -316,7 +379,9 @@ $('rulesClose').onclick = () => $('rules').close();
 $('rules').onclick = (e) => { if (e.target === $('rules')) $('rules').close(); };
 
 let resizing = 0;
-addEventListener('resize', () => { cancelAnimationFrame(resizing); resizing = requestAnimationFrame(layout); });
+const relayout = () => { cancelAnimationFrame(resizing); resizing = requestAnimationFrame(layout); };
+for (const type of ['resize', 'orientationchange']) addEventListener(type, relayout);
+visualViewport?.addEventListener('resize', relayout);
 addEventListener('scroll', () => placeStage(), { passive: true });
 document.addEventListener('visibilitychange', () => { if (document.hidden) audio.pause(); else { last = performance.now(); audio.resume(); } });
 
@@ -330,9 +395,10 @@ function frame(now) {
   const show = game.state !== 'lost' && (game.fever || now < feverUntil || game.state === 'won');
   if (show !== feverOn) {
     feverOn = show;
-    if (!show && game.state === 'playing') stage.setPose('groove', now);
+    if (!show && game.state === 'playing') character.trigger('IDLE_GROOVE', now);
   }
   const live = game.state === 'playing';
+  followAct(now);
   stage.draw(now, dt, { beat, spectrum: audio.getSpectrum(), fever: show, energy: live ? 0.35 + game.progress * 0.65 : game.state === 'won' ? 1 : 0.2 });
   board.draw(now, ph, { fever: show, onBeat: live && isOnBeat(ph) });
   const o = stage.shakeOffset(now);
@@ -347,5 +413,5 @@ function frame(now) {
 
 applyLanguage();
 newGame(TRACKS[save.track] ? save.track : 0);
-if (params.has('qa')) globalThis.__nbs = { get game() { return game; }, audio, stage, board, act, scan, deduce };
+if (params.has('qa')) globalThis.__nbs = { get game() { return game; }, audio, stage, board, act, scan, deduce, get zoom() { return zoom; }, get touch() { return touch; } };
 requestAnimationFrame(frame);

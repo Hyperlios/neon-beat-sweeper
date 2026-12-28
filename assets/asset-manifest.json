@@ -20,7 +20,8 @@
       "checks": {
         "asset_report_require_alpha": "passed",
         "inspected_on_dark_neon_stage": "passed"
-      }
+      },
+      "status": "placeholder behind src/character_stage.js until a new character is chosen"
     },
     {
       "id": "mascot_fever",
@@ -41,7 +42,8 @@
       "checks": {
         "asset_report_require_alpha": "passed",
         "inspected_on_dark_neon_stage": "passed"
-      }
+      },
+      "status": "placeholder behind src/character_stage.js until a new character is chosen"
     },
     {
       "id": "mascot_miss",
@@ -62,11 +64,12 @@
       "checks": {
         "asset_report_require_alpha": "passed",
         "inspected_on_dark_neon_stage": "passed"
-      }
+      },
+      "status": "placeholder behind src/character_stage.js until a new character is chosen"
     }
   ],
   "generated_in_code": [
-    "stage, board, tiles, lock and mine icons, effects (Canvas 2D)",
+    "four-act stage worlds for three tracks, board, tiles, lock and mine icons, effects (Canvas 2D)",
     "all music and sound effects (WebAudio)"
   ],
   "derived": [
@@ -80,7 +83,8 @@
     },
     {
       "file": "assets/previews/*.png",
-      "by": "tests/e2e.test.mjs --shots"
+      "by": "tests/e2e.test.mjs --shots",
+      "note": "08_act1_to_act4_evolution.png is a 2x2 sheet of the four act_candy_* shots"
     }
   ],
   "fonts": "see THIRD_PARTY_NOTICES.md"

@@ -1,55 +1,32 @@
-// Backdrop, equaliser, mascot and one-shot effects. Two canvases: `back` sits behind the HUD, `fx` above everything.
+// Stage: composes the world and the character on the back canvas, and board-spanning effects on the fx canvas.
 import { rgba, star } from './board.js';
+import { TAU, RAINBOW, INK, clamp, lerp, outCubic, outBack, mix, surface } from './gfx.js';
+import { World } from './world.js';
 
-const FONT = '"NBS Kanit", "Arial Black", sans-serif';
-const TAU = Math.PI * 2;
-const RAINBOW = ['#FF3E9D', '#FF7A3D', '#FFE64D', '#4DFF9A', '#35F3FF', '#6C7BFF', '#C04DFF'];
-const INK = '#0B0420';
-const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
-const lerp = (a, b, t) => a + (b - a) * t;
-const outCubic = (t) => 1 - (1 - t) ** 3;
-const outBack = (t) => 1 + 2.7 * (t - 1) ** 3 + 1.7 * (t - 1) ** 2;
-
-function mix(a, b, t) {
-  const p = parseInt(a.slice(1), 16), q = parseInt(b.slice(1), 16);
-  const c = [16, 8, 0].map((s) => Math.round(lerp((p >> s) & 255, (q >> s) & 255, t)));
-  return `#${c.map((v) => v.toString(16).padStart(2, '0')).join('')}`;
-}
-function surface(w, h) {
-  const c = document.createElement('canvas');
-  c.width = Math.max(1, Math.ceil(w)); c.height = Math.max(1, Math.ceil(h));
-  return c;
-}
-
-// Where the feet (or the lowest point, for airborne poses) sit inside the 768 px art, and how far it floats.
-const POSES = {
-  groove: { foot: 735, mid: 391, lift: 0 },
-  fever: { foot: 646, mid: 392, lift: 0.09 },
-  miss: { foot: 667, mid: 383, lift: 0.03 },
-};
+const FONT = '"NBS Kanit","NBS Display CN","PingFang SC","Microsoft YaHei",sans-serif';
 
 export class Stage {
-  constructor(back, fx, art) {
-    this.back = back; this.fx = fx; this.art = art;
+  constructor(back, fx, character) {
+    this.back = back; this.fx = fx; this.character = character; this.world = new World();
     this.b = back.getContext('2d', { alpha: false });
     this.f = fx.getContext('2d');
-    this.reduced = false;
-    this.pose = 'groove'; this.poseAt = -1e9; this.lastPose = 'groove';
-    this.hop = 0; this.hopV = 0; this.glowUp = 0; this.fever = 0;
+    this.calm = false; this.fever = 0;
     this.shakeAt = -1e9; this.shakePower = 0;
     this.parts = []; this.rings = []; this.calls = []; this.flash = null; this.cracks = null;
-    this.peaks = new Float32Array(24);
-    this.motes = Array.from({ length: 26 }, (_, i) => ({ x: (i * 0.6180339) % 1, y: (i * 0.4142135) % 1, r: 5 + (i * 7) % 15, v: 0.006 + ((i * 13) % 10) / 1100, s: i % 2 ? 1 : -1, k: i % 3 }));
+    this.charge = null; // long-press ring under the finger
+    this.title = null; this.titleAt = { x: 24, y: 24 };
     this.dirty = false;
   }
 
+  get reduced() { return this.calm; }
+  set reduced(on) { this.calm = this.world.reduced = this.character.reduced = on; }
+
   setTrack(track) {
-    this.track = track; this.colors = track.colors; this.bg = track.bg;
-    this.halos = {};
-    if (this.w) this.paintBackdrop();
+    this.colors = track.colors; this.bg = track.bg;
+    this.world.setTrack(track); this.character.setTrack(track);
   }
 
-  /** slot: mascot area, edge: where the calm board side starts. All CSS pixels relative to the viewport. */
+  /** slot: character area, edge: where the calm board side starts. All CSS pixels relative to the viewport. */
   layout({ w, h, slot, wide, edge }) {
     this.w = w; this.h = h; this.slot = slot; this.wide = wide; this.edge = edge;
     this.dpr = Math.min(2, globalThis.devicePixelRatio || 1);
@@ -57,12 +34,14 @@ export class Stage {
       c.width = Math.round(w * this.dpr); c.height = Math.round(h * this.dpr);
       c.style.width = `${w}px`; c.style.height = `${h}px`;
     }
-    if (this.track) this.paintBackdrop();
+    this.dirty = true;
+    this.character.layout({ ...slot, floor: this.floor() });
+    this.world.layout({ w, h, dpr: this.dpr, top: wide ? 0 : slot.y - 4, horizon: slot.y + slot.h * 0.77, cx: slot.x + slot.w / 2, cy: slot.y + slot.h * 0.48, size: slot.h });
   }
 
+  // Outline of the bright stage area, added to the current path.
   slab(g, grow = 0) {
     const { w, h, slot, edge } = this;
-    g.beginPath();
     if (this.wide) {
       const lean = h * 0.11;
       g.moveTo(-40, -10); g.lineTo(edge + lean + grow, -10); g.lineTo(edge - lean + grow, h + 10); g.lineTo(-40, h + 10);
@@ -73,72 +52,9 @@ export class Stage {
     g.closePath();
   }
 
-  // Everything that does not move is painted once per layout or track change.
-  paintBackdrop() {
-    const { w, h, dpr, wide, slot, edge } = this, [c1, c2, c3] = this.colors;
-    const c = surface(w * dpr, h * dpr), g = c.getContext('2d');
-    g.scale(dpr, dpr);
-    const sky = g.createLinearGradient(0, 0, w * 0.3, h);
-    sky.addColorStop(0, this.bg[0]); sky.addColorStop(1, this.bg[1]);
-    g.fillStyle = sky; g.fillRect(0, 0, w, h);
-    const aura = g.createRadialGradient(w, 0, 0, w, 0, Math.max(w, h) * 0.75);
-    aura.addColorStop(0, rgba(c3, 0.24)); aura.addColorStop(1, rgba(c3, 0));
-    g.fillStyle = aura; g.fillRect(0, 0, w, h);
-
-    // Two offset outlines give the slab a printed, cut-paper edge.
-    g.fillStyle = c2; this.slab(g, wide ? 20 : 7); g.fill();
-    g.fillStyle = INK; this.slab(g, wide ? 11 : 4); g.fill();
-    g.save();
-    this.slab(g); g.clip();
-    const top = wide ? 0 : slot.y, end = wide ? h : slot.y + slot.h;
-    const body = g.createLinearGradient(0, top, 0, end);
-    body.addColorStop(0, mix(c1, this.bg[0], 0.72)); body.addColorStop(0.55, mix(c1, this.bg[0], 0.42)); body.addColorStop(1, mix(c1, this.bg[0], 0.12));
-    g.fillStyle = body; g.fillRect(-10, top - 30, w + 20, end - top + 60);
-    // Halftone fades out from the bottom left.
-    const step = wide ? 17 : 11;
-    g.fillStyle = rgba(this.bg[1], 0.5);
-    for (let y = end + step, row = 0; y > top - step; y -= step / 2, row++) {
-      const r = step * 0.42 * clamp(1 - (end - y) / ((end - top) * 0.62));
-      if (r < 0.7) break;
-      g.beginPath();
-      for (let x = (row % 2) * step / 2; x < (wide ? edge + h * 0.12 : w) + step; x += step) { g.moveTo(x + r, y); g.arc(x, y, r, 0, TAU); }
-      g.fill();
-    }
-    g.restore();
-    this.backdrop = c;
-
-    // Seamless diagonal stripe tile for the moving layer.
-    const size = Math.round((wide ? 96 : 60) * dpr), tile = surface(size, size), s = tile.getContext('2d');
-    s.fillStyle = rgba('#FFFFFF', 0.06);
-    for (const o of [-size, 0, size]) { s.beginPath(); s.moveTo(o, size); s.lineTo(o + size, 0); s.lineTo(o + size * 1.5, 0); s.lineTo(o + size * 0.5, size); s.fill(); }
-    this.stripes = this.b.createPattern(tile, 'repeat'); this.stripeSize = size;
-  }
-
-  // Sticker outline plus soft neon glow, cached per pose and colour.
-  halo(pose, color) {
-    const key = pose + color;
-    if (this.halos[key]) return this.halos[key];
-    const n = 448, pad = 48, c = surface(n + pad * 2, n + pad * 2), g = c.getContext('2d');
-    const flat = surface(n, n), q = flat.getContext('2d');
-    q.drawImage(this.art[pose], 0, 0, n, n);
-    q.globalCompositeOperation = 'source-in'; q.fillStyle = color; q.fillRect(0, 0, n, n);
-    g.shadowColor = color; g.shadowBlur = 34;
-    g.globalAlpha = 0.85; g.drawImage(flat, pad, pad);
-    g.shadowBlur = 0; g.globalAlpha = 1;
-    for (let i = 0; i < 24; i++) g.drawImage(flat, pad + Math.cos((i / 24) * TAU) * 5, pad + Math.sin((i / 24) * TAU) * 5);
-    return (this.halos[key] = { c, pad: pad / n, span: (n + pad * 2) / n });
-  }
-
   // ---- triggers -------------------------------------------------------------------------------
-  setPose(pose, t) {
-    if (pose === this.pose) return;
-    this.lastPose = this.pose; this.pose = pose; this.poseAt = t;
-  }
-  excite(power = 1) {
-    // Repeated excitement tops the jump up but never launches the mascot past the stage.
-    if (!this.reduced) this.hopV = Math.max(this.hopV, Math.min(1.4 + power, Math.sqrt(19 * Math.max(0, 0.3 - this.hop))));
-    this.glowUp = 1;
-  }
+  /** A move on the board, answered by the world. See World.react. */
+  react(kind, t, from) { this.world.react(kind, t, from); }
   shake(power, t) { if (!this.reduced) { this.shakeAt = t; this.shakePower = power; } }
   shakeOffset(t) {
     const p = (t - this.shakeAt) / 420;
@@ -185,6 +101,42 @@ export class Stage {
     this.calls.push({ t, c, w, h: c.height / this.dpr, x: clamp(x, half, Math.max(half, this.w - half)), y, life, rise, tilt, key });
     if (this.calls.length > 8) this.calls.shift();
   }
+  /** Act tag: slides through the top corner of the stage in 1.8 s and never covers the board. */
+  actTitle(t, act, name, no) {
+    const wide = this.wide, size = wide ? 22 : 13, sub = no;
+    const m = this.f; m.save(); m.setTransform(1, 0, 0, 1, 0, 0);
+    m.font = `italic 900 ${size}px ${FONT}`; const a = m.measureText(sub).width, b = m.measureText(name).width; m.restore();
+    const pad = size * 0.8, hgt = size * 1.9, cut = size * 0.55, wa = a + pad * 1.7, cw = wa + b + pad * 2.2;
+    const c = surface(cw * this.dpr, hgt * this.dpr), g = c.getContext('2d'); g.scale(this.dpr, this.dpr);
+    g.fillStyle = INK; g.beginPath(); g.moveTo(cut, 0); g.lineTo(cw, 0); g.lineTo(cw - cut, hgt); g.lineTo(0, hgt); g.fill();
+    g.fillStyle = this.colors[1]; g.beginPath(); g.moveTo(cut, 0); g.lineTo(wa + cut, 0); g.lineTo(wa, hgt); g.lineTo(0, hgt); g.fill();
+    g.font = `italic 900 ${size}px ${FONT}`; g.textBaseline = 'middle';
+    g.fillStyle = INK; g.fillText(sub, pad, hgt * 0.54); g.fillStyle = '#FFFFFF'; g.fillText(name, wa + pad, hgt * 0.54);
+    this.title = { t, c, w: cw, h: hgt, act, name, life: 1800 };
+  }
+  drawTitle(g, t) {
+    const a = this.title, p = (t - a.t) / a.life;
+    if (p >= 1) { this.title = null; return; }
+    const { x, y } = this.titleAt, into = outCubic(clamp(p / 0.2)), out = clamp((p - 0.82) / 0.18) ** 2, far = a.w + x + 20;
+    g.globalAlpha = this.reduced ? Math.min(1, p * 8, (1 - p) * 8) : 1;
+    g.drawImage(a.c, this.reduced ? x : x - far * (1 - into) - far * out, y, a.w, a.h);
+    g.globalAlpha = 1;
+  }
+
+  /** Shows a neon ring filling up at (x, y) for `life` ms. Pass nothing to cancel it. */
+  setCharge(charge = null) { this.charge = charge; }
+  drawCharge(g, t) {
+    const c = this.charge, p = clamp((t - c.t) / c.life), done = clamp((t - c.t - c.life) / 260);
+    if (done >= 1) { this.charge = null; return; }
+    const r = 38 + done * 22, start = -Math.PI / 2; // wider than a fingertip, so it stays visible around it
+    g.globalAlpha = (1 - done) * clamp((t - c.t) / 60); g.lineCap = 'round';
+    g.lineWidth = 12; g.strokeStyle = rgba(INK, 0.78); g.beginPath(); g.arc(c.x, c.y, r, 0, TAU); g.stroke();
+    g.lineWidth = 6; g.strokeStyle = this.colors[1]; g.beginPath(); g.arc(c.x, c.y, r, start, start + p * TAU); g.stroke();
+    g.fillStyle = '#FFFFFF'; g.beginPath(); g.arc(c.x + Math.cos(start + p * TAU) * r, c.y + Math.sin(start + p * TAU) * r, 5, 0, TAU); g.fill();
+    if (p >= 1) { g.fillStyle = this.colors[1]; star(g, c.x, c.y - r - 16, 12 + done * 6, 0.5); g.fill(); }
+    g.globalAlpha = 1; g.lineCap = 'butt';
+  }
+
   shatter(t, x, y) {
     this.flash = { t, color: '#FF2E7E', life: 380 };
     this.burst(t, x, y, 46, 620, ['#FF2E7E', '#FF6FB1', '#35F3FF', '#FFFFFF']);
@@ -194,86 +146,28 @@ export class Stage {
       return Array.from({ length: 5 }, () => { a += (Math.random() - 0.5) * 0.9; const d = 26 + Math.random() * 44; px += Math.cos(a) * d; py += Math.sin(a) * d; return [px, py]; });
     }) };
   }
-  clearEffects() { this.parts.length = this.rings.length = this.calls.length = 0; this.flash = this.cracks = null; }
+  clearEffects() { this.parts.length = this.rings.length = this.calls.length = 0; this.flash = this.cracks = this.charge = this.title = null; }
 
   // ---- frame ----------------------------------------------------------------------------------
   /** beat: running beat count, energy 0..1: how much music is playing. */
   draw(t, dt, { beat, spectrum, fever, energy }) {
     this.fever += ((fever ? 1 : 0) - this.fever) * Math.min(1, dt * 6);
-    const phase = beat % 1, pulse = Math.exp(-phase * 4.2);
-    this.drawBack(t, beat, pulse, spectrum, energy, dt);
-    this.drawMascot(t, beat, phase, pulse, dt);
+    const phase = beat % 1, pulse = Math.exp(-phase * 4.2) * (0.3 + energy * 0.7), g = this.b, { w, h, dpr, slot, wide } = this;
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    this.world.draw(g, { t, dt, beat, pulse, spectrum, playing: energy > 0 });
+
+    // The board side is the same world with the lights down, so numbers always win.
+    const [, c2] = this.colors, unlit = () => { g.beginPath(); g.rect(-20, -20, w + 40, h + 40); this.slab(g); };
+    g.fillStyle = rgba(mix(INK, this.bg[1], 0.4), 0.7); unlit(); g.fill('evenodd');
+    for (const [grow, color] of [[wide ? 9 : 4, INK], [wide ? 5 : 2.5, c2]]) {
+      g.strokeStyle = color; g.lineWidth = grow; g.beginPath(); this.slab(g, wide ? 4 : 1); g.stroke();
+    }
+    this.drawDisc(g, slot.x + slot.w / 2, this.floor(), pulse, beat);
+    this.character.draw(g, { t, dt, beat, phase, pulse, fever: this.fever, energy });
     this.drawFx(t);
   }
 
-  drawBack(t, beat, pulse, spectrum, energy, dt) {
-    const g = this.b, { w, h, dpr, slot, wide } = this, [c1, c2, c3] = this.colors, slow = this.reduced ? 0.15 : 1;
-    g.setTransform(1, 0, 0, 1, 0, 0);
-    g.drawImage(this.backdrop, 0, 0);
-    g.save();
-    g.scale(dpr, dpr); this.slab(g); g.clip();
-    const cx = slot.x + slot.w / 2, floor = this.floor(), mid = slot.y + slot.h * 0.52;
-    if (this.fever > 0.01) {
-      const spin = this.reduced ? 0.2 : t * 0.00022, reach = Math.hypot(w, h);
-      g.globalAlpha = this.fever * 0.9;
-      for (let i = 0; i < 14; i++) {
-        const a = spin + (i / 14) * TAU;
-        g.fillStyle = RAINBOW[i % 7];
-        g.beginPath(); g.moveTo(cx, mid); g.lineTo(cx + Math.cos(a) * reach, mid + Math.sin(a) * reach); g.lineTo(cx + Math.cos(a + TAU / 28) * reach, mid + Math.sin(a + TAU / 28) * reach); g.fill();
-      }
-      const core = g.createRadialGradient(cx, mid, 0, cx, mid, slot.h * 0.72);
-      core.addColorStop(0, 'rgba(255,255,255,.85)'); core.addColorStop(0.35, rgba(c2, 0.4)); core.addColorStop(1, rgba(c1, 0));
-      g.fillStyle = core; g.fillRect(cx - w, mid - h, w * 2, h * 2);
-      g.globalAlpha = 1;
-    }
-    // Drifting stripes.
-    g.save(); g.setTransform(1, 0, 0, 1, (t * 0.018 * slow * dpr) % this.stripeSize, 0);
-    g.fillStyle = this.stripes; g.fillRect(-this.stripeSize, 0, (w * dpr) + this.stripeSize * 2, h * dpr); g.restore();
-
-    // Beat ring on the back wall.
-    const phase = beat % 1, ringR = slot.h * (0.34 + outCubic(phase) * 0.3);
-    g.lineWidth = lerp(slot.h * 0.045, 1, phase); g.strokeStyle = rgba(c2, 0.55 * (1 - phase) * (0.35 + energy * 0.65));
-    g.beginPath(); g.arc(cx, mid, ringR, 0, TAU); g.stroke();
-
-    this.drawBars(g, spectrum, floor, dt);
-    g.restore();
-
-    // Slow geometric motes over the whole scene; the board side stays faint.
-    g.save(); g.scale(dpr, dpr);
-    const split = wide ? this.edge : w;
-    for (const m of this.motes) {
-      const y = (((m.y - t * 0.001 * m.v * slow) % 1) + 1) % 1 * (h + 60) - 30, x = m.x * w;
-      const near = wide ? x < split - 20 : y < slot.y + slot.h;
-      g.globalAlpha = near ? 0.5 + pulse * 0.3 : 0.16 + pulse * 0.08;
-      g.strokeStyle = [c2, c3, '#FFFFFF'][m.k]; g.lineWidth = 2;
-      star(g, x, y, m.r * (1 + pulse * 0.12), 0.45, m.k === 1 ? 4 : 5, m.s * t * 0.0003 * slow + m.x * 6); g.stroke();
-    }
-    g.globalAlpha = 1;
-    this.drawDisc(g, cx, floor, pulse, beat);
-    g.restore();
-  }
-
   floor() { return this.slot.y + this.slot.h * 0.9; }
-
-  drawBars(g, spectrum, floor, dt) {
-    const { slot, w, h, wide } = this, [, c2, c3] = this.colors;
-    const left = wide ? 14 : 8, right = wide ? this.edge - h * 0.06 : w - 8, n = 24;
-    const slotW = (right - left) / n, bw = slotW * 0.7, seg = wide ? 11 : 6, gap = wide ? 3 : 2;
-    const max = slot.h * 0.78, base = wide ? floor + slot.h * 0.02 : floor;
-    for (let i = 0; i < n; i++) {
-      const v = clamp(spectrum[i]), cells = Math.max(1, Math.round((v * max) / (seg + gap)));
-      this.peaks[i] = Math.max(cells, this.peaks[i] - dt * 9);
-      const x = left + i * slotW + (slotW - bw) / 2;
-      g.fillStyle = this.fever > 0.5 ? RAINBOW[Math.floor((i / n) * 7)] : i % 2 ? c2 : c3;
-      g.globalAlpha = 0.86;
-      g.beginPath();
-      for (let k = 0; k < cells; k++) g.rect(x, base - (k + 1) * (seg + gap), bw, seg);
-      g.fill();
-      g.globalAlpha = 1; g.fillStyle = '#FFFFFF';
-      g.fillRect(x, base - (Math.ceil(this.peaks[i]) + 1) * (seg + gap) + seg * 0.5, bw, seg * 0.42);
-      g.fillStyle = rgba(INK, 0.28); g.fillRect(x, base, bw, seg * 0.6 + v * seg * 2);
-    }
-  }
 
   // Star-shaped light platform seen at a low angle.
   drawDisc(g, cx, y, pulse, beat) {
@@ -288,59 +182,13 @@ export class Stage {
     const turn = this.reduced ? -Math.PI / 2 : -Math.PI / 2 + beat * 0.12;
     g.fillStyle = mix(c2, '#FFFFFF', pulse * 0.6); star(g, 0, 0, r * 0.84, 0.52, 5, turn); g.fill();
     g.fillStyle = c1; star(g, 0, 0, r * 0.56, 0.52, 5, turn); g.fill();
-    g.fillStyle = rgba(INK, 0.5); g.beginPath(); g.arc(0, 0, r * (0.44 - Math.min(0.2, this.hop * 0.4)), 0, TAU); g.fill();
-    g.restore();
-  }
-
-  drawMascot(t, beat, phase, pulse, dt) {
-    const g = this.b, { slot, dpr } = this, calm = this.reduced ? 0.35 : 1;
-    // Extra jump on top of the groove, integrated as a simple ballistic hop.
-    if (this.hopV || this.hop > 0) {
-      this.hop += this.hopV * dt; this.hopV -= 9.5 * dt;
-      if (this.hop <= 0) { this.hop = 0; this.hopV = 0; }
-    }
-    this.glowUp = Math.max(0, this.glowUp - dt * 1.8);
-    const since = (t - this.poseAt) / 1000, change = clamp(since / 0.26);
-    const pose = POSES[this.pose], size = Math.min(slot.h * 1.0, slot.w * 1.08);
-    let y = 0, sx = 1, sy = 1, rot = 0;
-    if (this.pose === 'miss') {
-      // Knock-back that settles with one overshoot, then a slow daze.
-      const k = Math.exp(-since * 3.4);
-      rot = (-0.3 * k * Math.cos(since * 11) + Math.sin(since * 2.1) * 0.03) * calm;
-      y = -0.05 * k * Math.abs(Math.cos(since * 7)) * calm;
-      sy = 1 - 0.14 * k * Math.cos(since * 14) * calm; sx = 2 - sy;
-    } else {
-      // Contact lands exactly on the beat: squash, stretch on the way up, hang, fall.
-      const air = Math.sin(Math.PI * phase), hit = Math.exp(-phase * 9);
-      y = -(this.pose === 'fever' ? 0.085 : 0.05) * air * calm;
-      sy = 1 + (0.045 * Math.sin(TAU * Math.min(1, phase * 1.15)) - 0.105 * hit) * calm;
-      sx = 1 + (1 - sy) * 0.85;
-      rot = Math.sin(Math.PI * beat) * (this.pose === 'fever' ? 0.07 : 0.045) * calm;
-    }
-    const pop = 1 + 0.22 * Math.sin(Math.PI * change) * calm;
-    g.save();
-    g.scale(dpr, dpr);
-    g.translate(slot.x + slot.w / 2, this.floor() + (y - pose.lift - this.hop * 0.42) * size);
-    g.rotate(rot); g.scale(sx * pop, sy * pop);
-    const ox = (-pose.mid / 768) * size, oy = (-pose.foot / 768) * size;
-    const tint = this.pose === 'miss' ? '#FF2E7E' : this.fever > 0.5 ? RAINBOW[Math.floor(beat) % 7] : this.colors[2];
-    const halo = this.halo(this.pose, tint);
-    g.globalAlpha = clamp(0.62 + pulse * 0.38 + this.glowUp);
-    g.drawImage(halo.c, ox - halo.pad * size, oy - halo.pad * size, halo.span * size, halo.span * size);
-    g.globalAlpha = 1;
-    if (change < 1) { // cross-dissolve hides the swap between two drawings
-      const old = POSES[this.lastPose];
-      g.globalAlpha = 1 - change;
-      g.drawImage(this.art[this.lastPose], (-old.mid / 768) * size, (-old.foot / 768) * size, size, size);
-      g.globalAlpha = Math.min(1, change * 1.6);
-    }
-    g.drawImage(this.art[this.pose], ox, oy, size, size);
+    g.fillStyle = rgba(INK, 0.5); g.beginPath(); g.arc(0, 0, r * (0.44 - this.character.lift * 0.2), 0, TAU); g.fill();
     g.restore();
   }
 
   drawFx(t) {
     const g = this.f, { w, h, dpr } = this;
-    const busy = this.parts.length || this.rings.length || this.calls.length || this.flash || this.cracks;
+    const busy = this.parts.length || this.rings.length || this.calls.length || this.flash || this.cracks || this.title || this.charge;
     if (!busy && !this.dirty) return;
     g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, this.fx.width, this.fx.height);
     this.dirty = Boolean(busy);
@@ -376,6 +224,8 @@ export class Stage {
       if (p >= 1) this.flash = null;
       else { g.globalAlpha = (1 - p) ** 2 * (this.reduced ? 0.18 : 0.42); g.fillStyle = this.flash.color; g.fillRect(0, 0, w, h); }
     }
+    if (this.title) this.drawTitle(g, t);
+    if (this.charge) this.drawCharge(g, t);
     this.calls = this.calls.filter((c) => t - c.t < c.life);
     for (const c of this.calls) {
       const p = (t - c.t) / c.life, pop = this.reduced ? 1 : outBack(clamp(p / 0.2));

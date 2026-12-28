@@ -49,6 +49,7 @@
         <div class="stat"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 1l2.6 5.7 6-1.3-1.3 6L23 12l-5.7 2.6 1.3 6-6-1.3L12 23l-2.6-3.7-6 1.3 1.3-6L1 12l3.7-2.6-1.3-6 6 1.3z"/></svg><span class="label" data-t="mines"></span><output id="mines">10</output></div>
         <div class="layers" id="layers" role="img"></div>
         <div class="stat stat-time"><span class="label" data-t="time"></span><output id="time">0:00</output></div>
+        <button class="zoom" id="zoom" type="button" aria-pressed="false" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 2a8 8 0 1 0 4.9 14.3l5 5 2.4-2.4-5-5A8 8 0 0 0 10 2zm0 3a5 5 0 1 1 0 10 5 5 0 0 1 0-10z"/></svg><b id="zoomText">1×</b></button>
       </div>
       <div class="board-area" id="area">
         <canvas id="board" tabindex="0" role="application" aria-describedby="cellStatus"></canvas>
@@ -72,7 +73,7 @@
       <p class="card-track" id="resultTrack"></p>
       <p class="card-total"><span data-t="total"></span><b id="total">0</b><em id="newBest" data-t="newBest" hidden></em></p>
       <dl id="resultStats"></dl>
-      <p class="pure" id="pure" hidden><b id="pureText">PURE S+</b><span data-t="pure"></span></p>
+      <p class="pure" id="pure" hidden><b id="pureText">PURE</b><span data-t="pure"></span></p>
       <div class="card-buttons">
         <button class="btn btn-hot" id="next" type="button" data-t="next"></button>
         <button class="btn" id="again" type="button" data-t="again"></button>
