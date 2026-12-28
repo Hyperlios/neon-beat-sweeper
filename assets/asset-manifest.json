@@ -1,0 +1,87 @@
+{
+  "project": "NEON BEAT SWEEPER",
+  "assets": [
+    {
+      "id": "mascot_groove",
+      "file": "assets/art/mascot_groove.png",
+      "use": "idle / dancing to the beat",
+      "width": 768,
+      "height": 768,
+      "bytes": 315235,
+      "sha256": "691e188c2e44289be4fe802480bcebe0240f363413e668d481e738b2ac580227",
+      "origin": {
+        "type": "ai-generated",
+        "source_file": "assets/raw/mascot_groove_raw.jpg",
+        "source_sha256": "06122880fa7cd045404ef4721918d5d1949b4e53d4876a493d29451d6d458804",
+        "source_commit": "6cae4e1",
+        "generator": "not recorded: the approved white-background images were supplied in the repository without model or prompt details"
+      },
+      "processing": "tools/cutout.py: flood-fill cutout, edge un-mixing from white, premultiplied downscale, 256-colour RGBA palette",
+      "checks": {
+        "asset_report_require_alpha": "passed",
+        "inspected_on_dark_neon_stage": "passed"
+      }
+    },
+    {
+      "id": "mascot_fever",
+      "file": "assets/art/mascot_fever.png",
+      "use": "FEVER mode, stage clear and cover",
+      "width": 768,
+      "height": 768,
+      "bytes": 316744,
+      "sha256": "d1d345f1ffff1fe9c184f57227afef4d540c4c8e93fee7dd5f5e0f778825ed3b",
+      "origin": {
+        "type": "ai-generated",
+        "source_file": "assets/raw/mascot_fever_raw.jpg",
+        "source_sha256": "25f1c06b534c3178b29557e78e839d0dadda205d85f7b97ee42ad347e19f8d6c",
+        "source_commit": "6cae4e1",
+        "generator": "not recorded: the approved white-background images were supplied in the repository without model or prompt details"
+      },
+      "processing": "tools/cutout.py: flood-fill cutout, edge un-mixing from white, premultiplied downscale, 256-colour RGBA palette",
+      "checks": {
+        "asset_report_require_alpha": "passed",
+        "inspected_on_dark_neon_stage": "passed"
+      }
+    },
+    {
+      "id": "mascot_miss",
+      "file": "assets/art/mascot_miss.png",
+      "use": "mine hit (BEAT BROKEN)",
+      "width": 768,
+      "height": 768,
+      "bytes": 316666,
+      "sha256": "73ece2bb5b1df208d3452a55404df920097cc709e9700457a3c9b13908125ebe",
+      "origin": {
+        "type": "ai-generated",
+        "source_file": "assets/raw/mascot_miss_raw.jpg",
+        "source_sha256": "b77e8bada01dca4fa29d55656ed87042292649ab6eae55a38fc88aba48567f9a",
+        "source_commit": "6cae4e1",
+        "generator": "not recorded: the approved white-background images were supplied in the repository without model or prompt details"
+      },
+      "processing": "tools/cutout.py: flood-fill cutout, edge un-mixing from white, premultiplied downscale, 256-colour RGBA palette",
+      "checks": {
+        "asset_report_require_alpha": "passed",
+        "inspected_on_dark_neon_stage": "passed"
+      }
+    }
+  ],
+  "generated_in_code": [
+    "stage, board, tiles, lock and mine icons, effects (Canvas 2D)",
+    "all music and sound effects (WebAudio)"
+  ],
+  "derived": [
+    {
+      "file": "itch-cover.png",
+      "from": [
+        "assets/art/mascot_fever.png",
+        "tools/cover.html"
+      ],
+      "by": "tools/make_cover.mjs"
+    },
+    {
+      "file": "assets/previews/*.png",
+      "by": "tests/e2e.test.mjs --shots"
+    }
+  ],
+  "fonts": "see THIRD_PARTY_NOTICES.md"
+}

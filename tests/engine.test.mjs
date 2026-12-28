@@ -1,0 +1,180 @@
+// node tests/engine.test.mjs — 600 boards (200 per track) plus rule, scoring and copy checks.
+import assert from 'node:assert/strict';
+import * as E from '../src/engine.js';
+import { STRINGS } from '../src/i18n.js';
+
+const { TRACKS, RULES, Game, deduce } = E;
+const neighbours = (cols, rows, i) => E.neighbours(cols, rows)[i];
+let passed = 0, failed = 0;
+const test = (name, fn) => {
+  try { const note = fn(); passed++; console.log(`  ok    ${name}${note ? ` — ${note}` : ''}`); }
+  catch (e) { failed++; console.log(`  FAIL  ${name}\n        ${e.message}`); }
+};
+const PER_TRACK = 200;
+const knownOf = (g) => g.shown();
+
+/** Plays with deduction only. Every inferred cell is checked against the real mines. */
+function solve(g, first, { locks = false, onBeat = false } = {}) {
+  g.sweep(first, onBeat);
+  while (g.state === 'playing') {
+    const { safe, mines } = deduce(g.cols, g.rows, g.track.mines, knownOf(g));
+    for (const m of mines) { assert.equal(g.mine[m], 1, 'deduced mine is really a mine'); if (locks && !g.flag[m]) g.lock(m); }
+    const todo = [...safe].filter((i) => !g.open[i]);
+    if (!todo.length) return false;
+    for (const i of todo) {
+      assert.equal(g.mine[i], 0, 'deduced safe cell is really safe');
+      if (g.state === 'playing' && !g.open[i]) g.sweep(i, onBeat);
+    }
+  }
+  return g.state === 'won';
+}
+
+console.log('NEON BEAT SWEEPER · engine');
+for (const track of TRACKS) {
+  const size = track.cols * track.rows, times = [];
+  let safe = 0, cleared = 0, exact = 0;
+  for (let k = 0; k < PER_TRACK; k++) {
+    const g = new Game(track, 1000 + k * 7919);
+    const first = (k * 37) % size;
+    g.sweep(first, false);
+    // Same seed, same work: the fastest of three leaves out pauses while other programs hold the CPU.
+    times.push(Math.min(...[0, 1, 2].map(() => {
+      const again = new Game(track, 1000 + k * 7919), t0 = performance.now();
+      again.sweep(first, false);
+      return performance.now() - t0;
+    })));
+    const zone = [first, ...neighbours(track.cols, track.rows, first)];
+    if (zone.every((i) => !g.mine[i] && g.open[i])) safe++;
+    if ([...g.mine].reduce((a, b) => a + b, 0) === track.mines) exact++;
+    const g2 = new Game(track, 1000 + k * 7919);
+    if (solve(g2, first)) cleared++;
+  }
+  times.sort((a, b) => a - b);
+  test(`${track.name}: first hit opens a safe 3×3`, () => { assert.equal(safe, PER_TRACK); return `${safe}/${PER_TRACK}`; });
+  test(`${track.name}: exactly ${track.mines} mines`, () => assert.equal(exact, PER_TRACK));
+  test(`${track.name}: cleared by pure logic`, () => { assert.equal(cleared, PER_TRACK); return `${cleared}/${PER_TRACK}`; });
+  test(`${track.name}: generation under 20 ms`, () => {
+    assert.ok(times.at(-1) < 20, `max ${times.at(-1).toFixed(2)} ms`);
+    return `median ${times[PER_TRACK / 2].toFixed(2)} ms, max ${times.at(-1).toFixed(2)} ms`;
+  });
+}
+
+const fresh = (t = 0, seed = 42) => new Game(TRACKS[t], seed);
+/** Finds an open number with hidden safe neighbours and every mine neighbour known. */
+const chordable = (g) => [...g.open.keys()].find((i) => {
+  if (!g.open[i] || !g.number[i]) return false;
+  const n = neighbours(g.cols, g.rows, i);
+  return n.some((j) => !g.open[j] && !g.mine[j]);
+});
+
+test('numbers equal adjacent mine counts', () => {
+  const g = fresh(2); g.sweep(0, false);
+  for (let i = 0; i < g.mine.length; i++) if (!g.mine[i])
+    assert.equal(g.number[i], neighbours(g.cols, g.rows, i).filter((j) => g.mine[j]).length);
+});
+test('the same seed gives the same board', () => {
+  const a = fresh(1, 9), b = fresh(1, 9); a.sweep(50); b.sweep(50);
+  assert.deepEqual([...a.mine], [...b.mine]);
+});
+test('chord opens the rest only when locks match', () => {
+  const g = fresh(1, 5); g.sweep(70, false);
+  const i = chordable(g), n = neighbours(g.cols, g.rows, i);
+  assert.equal(g.sweep(i, false).type, 'hint');
+  for (const j of n) if (g.mine[j]) g.lock(j);
+  const e = g.sweep(i, false);
+  assert.equal(e.type, 'open'); assert.equal(e.how, 'chord');
+  assert.ok(n.every((j) => g.open[j] || g.mine[j]));
+});
+test('chord on a wrong lock is a miss', () => {
+  const g = fresh(1, 5); g.sweep(70, false);
+  const i = [...g.open.keys()].find((k) => {
+    if (!g.open[k] || !g.number[k]) return false;
+    const n = neighbours(g.cols, g.rows, k).filter((j) => !g.open[j]);
+    return n.filter((j) => !g.mine[j]).length >= g.number[k];
+  });
+  const wrong = neighbours(g.cols, g.rows, i).filter((j) => !g.open[j] && !g.mine[j]).slice(0, g.number[i]);
+  wrong.forEach((j) => g.lock(j));
+  assert.equal(g.sweep(i, false).type, 'miss'); assert.equal(g.state, 'lost');
+});
+test('locks: protect the cell, count down, unlock breaks combo', () => {
+  const g = fresh(0, 3); g.sweep(40, false);
+  const m = [...g.mine.keys()].find((i) => g.mine[i]);
+  assert.equal(g.lock(m).type, 'lock'); assert.equal(g.minesLeft, g.track.mines - 1);
+  assert.equal(g.sweep(m, false).type, 'none'); assert.equal(g.state, 'playing');
+  assert.equal(g.lock(m).type, 'unlock'); assert.equal(g.combo, 0); assert.equal(g.minesLeft, g.track.mines);
+});
+test('on-beat adds exactly 50 before multipliers and charges faster', () => {
+  const a = fresh(2, 8), b = fresh(2, 8);
+  const ea = a.sweep(112, false), eb = b.sweep(112, true);
+  assert.equal(eb.points - ea.points, RULES.onBeat); assert.ok(b.meter > a.meter);
+});
+test('off-beat play and long thinking are never punished', () => {
+  const g = fresh(0, 4); g.sweep(40, false); const s = g.score, c = g.combo;
+  g.tick(3600); assert.equal(g.score, s); assert.equal(g.combo, c); assert.equal(g.state, 'playing');
+});
+test('beat window is symmetric around the beat', () => {
+  assert.ok(E.isOnBeat(0) && E.isOnBeat(0.97) && E.isOnBeat(0.1)); assert.ok(!E.isOnBeat(0.5) && !E.isOnBeat(0.3) && !E.isOnBeat(0.7));
+});
+test('FEVER doubles points', () => {
+  const twin = () => { const g = fresh(2, 21); g.sweep(112, false); return g; };
+  const a = twin(), b = twin();
+  const next = [...deduce(a.cols, a.rows, a.track.mines, knownOf(a)).safe].find((i) => !a.open[i]);
+  b.meter = 100; b.fever = true;
+  assert.equal(b.sweep(next, false).points, a.sweep(next, false).points * 2);
+});
+test('FEVER fills through normal play on every track', () => {
+  for (let t = 0; t < 3; t++) { const g = fresh(t, 77); solve(g, 0, { onBeat: true }); assert.ok(g.fevers >= 1, TRACKS[t].name); }
+});
+test('FEVER SCAN needs a full bar, is always right, and spends the charge', () => {
+  let locked = 0;
+  for (let s = 0; s < 60; s++) {
+    const g = fresh(s % 3, 300 + s); g.sweep(0, false);
+    if (g.state !== 'playing') continue;
+    g.meter = 20; g.fever = false; assert.equal(g.scan().type, 'none');
+    g.meter = 100; g.fever = true;
+    const e = g.scan();
+    if (e.kind === 'lock') { locked++; assert.ok(g.mine[e.i] && g.flag[e.i]); }
+    else assert.ok(e.cells.every((c) => !g.mine[c.i]));
+    assert.equal(g.fever, false); assert.equal(g.meter, 0); assert.equal(g.scans, 1);
+  }
+  assert.ok(locked > 0);
+});
+test('FEVER SCAN opens a safe cell when every mine is locked', () => {
+  const g = fresh(1, 5); g.sweep(70, false);
+  for (let i = 0; i < g.mine.length; i++) if (g.mine[i]) g.lock(i);
+  g.meter = 100; g.fever = true;
+  const e = g.scan(); assert.equal(e.kind, 'open'); assert.ok(e.cells.length >= 1);
+});
+test('a mine ends the run and blocks further input', () => {
+  const g = fresh(0, 6); g.sweep(0, false);
+  const m = [...g.mine.keys()].find((i) => g.mine[i]);
+  assert.equal(g.sweep(m, false).type, 'miss'); assert.equal(g.hit, m);
+  assert.equal(g.sweep(1, false).type, 'none'); assert.equal(g.lock(1).type, 'none'); assert.equal(g.scan().type, 'none');
+});
+test('clear: PURE bonus and S+ need a scan-free run', () => {
+  const play = (scan) => {
+    const g = fresh(1, 12); g.sweep(60, true);
+    if (scan) { g.meter = 100; g.fever = true; g.scan(); }
+    assert.ok(solve(g, 60, { locks: true, onBeat: true })); return g.result;
+  };
+  const pure = play(false), used = play(true);
+  assert.equal(pure.pure, true); assert.equal(pure.rank, 'S+'); assert.equal(pure.bonus.pure, RULES.pureBonus);
+  assert.equal(used.pure, false); assert.notEqual(used.rank, 'S+'); assert.equal(used.bonus.pure, 0);
+});
+test('slow scan runs still reach the B and A ranks', () => {
+  const ranks = new Set();
+  for (let r = 0; r <= 100; r++) { ranks.add(E.rankFor(r, false)); ranks.add(E.rankFor(r, true)); }
+  assert.deepEqual([...ranks].sort(), ['A', 'B', 'S', 'S+']);
+});
+test('copy: zh and en have the same keys, shapes and no blanks', () => {
+  const walk = (a, b, path) => {
+    assert.equal(typeof a, typeof b, path);
+    if (typeof a === 'string') { assert.ok(a.trim() && b.trim(), path); return; }
+    assert.deepEqual(Object.keys(a).sort(), Object.keys(b).sort(), path);
+    for (const k of Object.keys(a)) walk(a[k], b[k], `${path}.${k}`);
+  };
+  walk(STRINGS.zh, STRINGS.en, 'copy'); return `${Object.keys(STRINGS.zh).length} keys`;
+});
+
+console.log(`\n${passed} passed, ${failed} failed`);
+process.exit(failed ? 1 : 0);

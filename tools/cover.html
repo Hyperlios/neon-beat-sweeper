@@ -1,0 +1,54 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>itch cover</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../styles.css">
+<style>
+  html, body { width: 630px; height: 500px; min-width: 0; overflow: hidden; margin: 0; background: #14052f; }
+  body > * { position: absolute; }
+  #bg { inset: 0; width: 630px; height: 500px; }
+  #board { left: 300px; top: 20px; transform: rotate(5deg); filter: drop-shadow(0 0 22px rgb(255 62 157 / .75)); }
+  #girl { left: -26px; top: -9px; width: 404px; filter: drop-shadow(0 0 2px #fff) drop-shadow(0 0 14px #FF3E9D); }
+  .title { left: 20px; bottom: 17px; margin: 0; font: italic 900 79px/.8 "NBS Kanit"; letter-spacing: -.025em; transform: rotate(-4deg); transform-origin: 0 100%; }
+  .title span { display: block; position: relative; white-space: nowrap; color: #fff; -webkit-text-stroke: 20px #14052f; paint-order: stroke fill; filter: drop-shadow(5px 6px 0 #FF3E9D); }
+  .title span + span { margin-left: 44px; color: #FFE64D; font-size: 95px; filter: drop-shadow(5px 6px 0 #0AA9C9); }
+  .cn { right: 16px; bottom: 16px; padding: 7px 20px 8px; font: 25px/1 "NBS Display CN"; letter-spacing: .06em; color: #14052f; background: #35F3FF; transform: rotate(-4deg) skewX(-12deg); box-shadow: 4px 5px 0 #14052f; }
+  .cn b { display: block; font-weight: 400; transform: skewX(12deg); }
+</style>
+<canvas id="bg"></canvas><canvas id="board"></canvas>
+<img id="girl" src="../assets/art/mascot_fever.png" alt="">
+<h1 class="title"><span>NEON BEAT</span><span>SWEEPER</span></h1>
+<p class="cn"><b>霓虹节拍扫雷</b></p>
+<script type="module">
+import { BoardView, star } from '../src/board.js';
+import { Game, TRACKS } from '../src/engine.js';
+const c = document.getElementById('bg'), g = c.getContext('2d'), k = devicePixelRatio;
+c.width = 630 * k; c.height = 500 * k; g.scale(k, k);
+const glow = g.createRadialGradient(178, 215, 20, 178, 215, 560);
+glow.addColorStop(0, '#FF5FB4'); glow.addColorStop(.42, '#8B2BE0'); glow.addColorStop(1, '#1B0745');
+g.fillStyle = glow; g.fillRect(0, 0, 630, 500);
+const rays = ['#FF3E9D', '#FFE64D', '#35F3FF', '#9B4DFF'];
+for (let i = 0; i < 24; i += 2) {
+  const a = (i / 24) * Math.PI * 2 + .1;
+  g.globalAlpha = .62; g.fillStyle = rays[(i / 2) % 4];
+  g.beginPath(); g.moveTo(178, 215); g.lineTo(178 + Math.cos(a) * 900, 215 + Math.sin(a) * 900); g.lineTo(178 + Math.cos(a + .2) * 900, 215 + Math.sin(a + .2) * 900); g.fill();
+}
+g.globalAlpha = 1;
+const shade = g.createLinearGradient(0, 200, 0, 500);
+shade.addColorStop(0, 'rgb(20 5 47 / 0)'); shade.addColorStop(1, 'rgb(20 5 47 / .92)');
+g.fillStyle = shade; g.fillRect(0, 0, 630, 500);
+for (let i = 0; i < 24; i++) { // 24-band equaliser, as in the game
+  const n = 4 + Math.round(9 * Math.abs(Math.sin(i * .83) * Math.cos(i * .29 + .5)) + 6 * Math.exp(-((i - 4) ** 2) / 20));
+  for (let j = 0; j < n; j++) { g.globalAlpha = .95 - j * .035; g.fillStyle = j > n - 2 ? '#fff' : `hsl(${320 - j * 9 - i * 5} 100% 64%)`; g.fillRect(4 + i * 26.2, 488 - j * 13, 20, 9); }
+}
+g.globalAlpha = 1;
+for (const [x, y, r, f] of [[40, 60, 13, '#FFE64D'], [316, 34, 10, '#35F3FF'], [24, 268, 9, '#35F3FF'], [330, 296, 14, '#FFE64D'], [606, 424, 13, '#FFE64D'], [118, 20, 7, '#fff']]) { star(g, x, y, r, .48); g.fillStyle = f; g.fill(); g.lineWidth = 3; g.strokeStyle = '#14052f'; g.stroke(); }
+
+const game = new Game(TRACKS[0], 11), view = new BoardView(document.getElementById('board'));
+game.sweep(40);
+for (const [i, m] of [...game.mine].entries()) if (m && [-10, -9, -8, -1, 1, 8, 9, 10].some((d) => game.open[i + d])) game.lock(i);
+view.reset(game); view.layout(312);
+await Promise.all([...document.fonts].map((f) => f.load())); await document.getElementById('girl').decode();
+view.draw(performance.now() + 5000, .04, { fever: true, onBeat: true });
+globalThis.__nbs = { ready: true };
+</script>
