@@ -57,7 +57,7 @@ async function scenario(name, options, seed, body) {
     play: async (stop = () => false, gap = 15) => { for (let n = 0; n < 400; n++) { const m = await page.run(nextMove); if (!m) return n; if (m.kind === 'stuck') throw new Error('board needs a guess'); await move(m); await sleep(gap); if (stop(await page.run(state))) return n; } throw new Error('too many moves'); },
     fits: async (label) => { const o = await page.run(overflow); ok(`${label}: no sideways overflow`, o.inner === options.width && o.scroll <= o.inner && !o.out.length, o); },
   };
-  try { await page.goto(`${server.url}?qa&seed=${seed}`); await page.run(record); await sleep(250); await body(kit); } catch (e) { failures.push(`${name}: ${e.message}`); }
+  try { page.url = `${server.url}?qa&seed=${seed}`; await page.goto(page.url); await page.run(record); await sleep(250); await body(kit); } catch (e) { failures.push(`${name}: ${e.message}`); }
   // The game resumes sound on touchstart, which iOS needs. Chrome only accepts the touchend that follows and notes the early try.
   const early = (p) => options.mobile && p.includes('The AudioContext was not allowed to start');
   const problems = page.problems.filter((p) => !early(p));
@@ -305,10 +305,14 @@ await Promise.all([
     await watch(1500); await move(first); const v = await seen();
     ok('a slime star flies to the tile that was hit', v.arcs > 0 && Math.hypot(v.to.x - aim.x, v.to.y - aim.y) < 1.5, [v.to, aim]);
     ok('neighbours get pushed', v.pushes > 4, v.pushes); ok('beads fly and jolt the FEVER bar', v.orbs > 1 && v.jolt > 0, [v.orbs, v.jolt]);
-    ok('the strike bursts and trails', v.punch > 0.5 && v.ghost > 0, [v.punch, v.ghost]); ok('the score rolls up', v.rolls > 3, v.rolls);
+    ok('the strike bursts and trails', v.punch > 0.5 && v.ghost > 0, [v.punch, v.ghost]);
     await sleep(900); // everything comes to rest by itself
     const rest = await page.run(() => ({ arcs: __nbs.stage.arcs.length, orbs: __nbs.stage.orbs.length, pushes: __nbs.board.pushes.size, punch: Math.abs(__nbs.character.punch.x), bar: document.querySelector('.fever-bar').style.scale, score: document.getElementById('score').textContent.replace(/\D/g, '') === String(__nbs.game.score), meter: Math.abs(parseFloat(document.getElementById('meter').style.transform.slice(7)) - __nbs.game.meter / 100) }));
     ok('it all settles on the true numbers', !rest.arcs && !rest.orbs && !rest.pushes && rest.punch < 0.02 && !rest.bar && rest.score && rest.meter < 0.001, rest);
+    // A roll lasts 240 ms, so a busy computer can skip its frames; later sweeps then get a turn to show it.
+    let rolls = v.rolls;
+    for (let n = 0; n < 12 && rolls <= 3; n++) { await watch(500); await move(await page.run(nextMove)); rolls = Math.max(rolls, (await seen()).rolls); }
+    ok('the score rolls up', rolls > 3, rolls);
     await watch(900); await track(2); const w = await seen(); ok('a curtain wipes between tracks and leaves', w.curtain > 0 && w.curtain < 800 && (await state()).id === 'cyber', w.curtain);
     await page.run(() => document.getElementById('motion').click()); await sleep(80);
     const calm = await page.run(nextMove); await watch(900); await move(calm); await sleep(200); await page.run(() => document.getElementById('retry').click()); const c = await seen();
@@ -342,6 +346,164 @@ await Promise.all([
     await sleep(500); await shot(`x_landscape_${width}.png`);
   })),
   scenario('Phone 390×740 in Safari', { width: 390, height: 740, scale: 2, mobile: true }, 7, async ({ page, ok, fits }) => { await roomy(page, ok, 215, 245); await fits('start'); const o = await page.run(screen, 0, 0); ok('one screen', o.scroll <= 0 && !o.out.length, o); }),
+
+  // Mouse buttons and keys can be changed; every label follows, a reload keeps them, and one button brings the defaults back.
+  scenario('Key bindings', DESKTOP, 7, async ({ page, ok, state, shot, press, cell, fits, settle }) => {
+    const saved = () => page.run(() => { const { mouse, keys } = JSON.parse(localStorage.getItem('neon-beat-sweeper') ?? '{}'); return { mouse, keys }; });
+    const said = () => page.run(() => document.getElementById('bindMessage').textContent);
+    const labels = () => page.run(() => { const text = (q) => document.querySelector(q).textContent; return { scan: text('#scan kbd'), retry: text('#retry kbd'), broken: text('#brokenRetry'), strip: [...document.querySelectorAll('#keys kbd')].map((k) => k.textContent).join(' '), rules: text('#ruleList') }; });
+    const row = (action) => page.run((a) => document.querySelector(`#bindKeys [data-action="${a}"] b`).textContent, action);
+    const rebind = async (action, ...key) => { await press(`#bindKeys [data-action="${action}"]`); await page.key(...key); };
+    const watch = () => page.run(() => {
+      const log = globalThis.__keys = { menus: [], locks: [], winks: 0 }, { audio, stage } = __nbs, lock = audio.lock, trigger = stage.character.trigger;
+      addEventListener('contextmenu', (e) => log.menus.push(e.defaultPrevented));
+      audio.lock = function (on) { log.locks.push(on); return lock.call(this, on); };
+      stage.character.trigger = function (name, ...rest) { if (name === 'FLAG_WINK') log.winks++; return trigger.call(this, name, ...rest); };
+    });
+    const heard = () => page.run(() => __keys);
+    const click = async (i, button) => { const c = await cell(i); await page.click(c.x, c.y, button); await sleep(30); };
+    const at = (i) => page.run((n) => { const { game } = __nbs; return game.flag[n] ? 'locked' : game.open[n] ? 'open' : 'closed'; }, i);
+    // An open number with a star next to it and something left to open. It is completed with `lock`, then clicked with `button`.
+    const chord = async (lock, button) => {
+      const spot = await page.run(() => {
+        const { game: g } = __nbs, near = (i) => { const x = i % g.cols, y = Math.floor(i / g.cols), out = []; for (let b = y - 1; b <= y + 1; b++) for (let a = x - 1; a <= x + 1; a++) if ((a !== x || b !== y) && a >= 0 && b >= 0 && a < g.cols && b < g.rows) out.push(b * g.cols + a); return out; };
+        for (let i = 0; i < g.open.length; i++) {
+          if (!g.open[i]) continue;
+          const n = near(i), stars = n.filter((k) => g.mine[k] && !g.flag[k]), rest = n.filter((k) => !g.mine[k] && !g.open[k]);
+          if (stars.length && rest.length) return { i, stars, rest };
+        }
+        return null;
+      });
+      if (!spot) return 'no spot';
+      for (const k of spot.stars) await click(k, lock);
+      await click(spot.i, button);
+      return page.run((r) => __nbs.game.state !== 'lost' && r.every((k) => __nbs.game.open[k]), spot.rest);
+    };
+    const open = async (openWith, lockWith, name) => {
+      const middle = await page.run(() => Math.floor(__nbs.game.rows / 2) * __nbs.game.cols + Math.floor(__nbs.game.cols / 2));
+      const corner = 0, before = await heard();
+      await click(corner, lockWith); const locked = await at(corner); await click(corner, lockWith);
+      ok(`${name}: ${lockWith} never opens a tile`, (await state()).opened === 0, [locked, await state()]);
+      await click(middle, openWith);
+      const s = await state();
+      ok(`${name}: ${openWith} opens first, safely and with the whole empty area`, s.state === 'playing' && s.opened >= 9, s);
+      const star = await page.run(() => __nbs.game.mine.findIndex((m, i) => m && !__nbs.game.open[i]));
+      await click(star, lockWith); ok(`${name}: ${lockWith} locks`, await at(star) === 'locked', await at(star));
+      await click(star, openWith); ok(`${name}: ${openWith} leaves a locked tile alone`, await at(star) === 'locked' && (await state()).state === 'playing');
+      await click(star, lockWith); ok(`${name}: ${lockWith} unlocks`, await at(star) === 'closed', await at(star));
+      const after = await heard(), locks = after.locks.slice(before.locks.length);
+      ok(`${name}: locking sounds and winks, unlocking sounds`, locks.at(-2) === true && locks.at(-1) === false && after.winks > before.winks, [locks, after.winks, before.winks]);
+      ok(`${name}: the wink is drawn`, await page.until(() => __log.poses.includes('flag_wink')), await page.run(() => __log.poses));
+      const by = await chord(lockWith, openWith); ok(`${name}: ${openWith} on a finished number opens the rest`, by === true, by);
+      const mid = await chord(lockWith, 'middle'); ok(`${name}: so does the middle button`, mid === true, mid);
+      const o = (await state()).opened, closed = await page.run(() => __nbs.game.open.findIndex((v, i) => !v && !__nbs.game.flag[i]));
+      await click(closed, 'middle'); ok(`${name}: the middle button leaves a closed tile alone`, (await state()).opened === o && await at(closed) === 'closed');
+      const { menus } = await heard(); ok(`${name}: no context menu`, menus.length > before.menus.length && menus.every(Boolean), menus);
+    };
+
+    await watch();
+    const first = await labels();
+    ok('default labels', first.scan === 'F' && first.retry === 'R' && first.broken === 'RETRY (R)' && first.strip === '← ↑ ↓ → Space Enter X F R', first);
+    ok('the help names the default buttons', first.rules.includes('左键') && first.rules.includes('右键'), first.rules);
+    await open('left', 'right', 'default');
+
+    // The panel, from the top bar and from the help.
+    await press('#bindsOpen'); ok('the panel opens from the top bar', await page.run(() => document.getElementById('binds').open));
+    const time = await page.run(() => __nbs.game.elapsed); await sleep(300); ok('the clock waits behind the panel', await page.run(() => __nbs.game.elapsed) === time && time > 0, time);
+    await page.key('r', 'KeyR'); await sleep(60); ok('keys do not reach the game behind the panel', (await state()).state === 'playing');
+    await press('#bindsClose'); await press('#help'); await press('#rulesBinds');
+    ok('and from the help', await page.run(() => document.getElementById('binds').open && !document.getElementById('rules').open));
+
+    await press('[data-mouse="right-open"]');
+    ok('swapping the buttons is stored and announced', (await saved()).mouse === 'right-open' && /右键翻开.*左键锁定/.test(await said()), [await saved(), await said()]);
+    const swapped = (await labels()).rules; ok('the help follows the buttons', swapped !== first.rules && swapped.indexOf('右键') < swapped.indexOf('左键'), swapped);
+
+    // Recording a key.
+    await press('#bindKeys [data-action="scan"]'); ok('recording asks for a key', await row('scan') === '请按键…', await row('scan'));
+    await page.key('Shift', 'ShiftLeft', 16); ok('a modifier alone is refused and recording goes on', await row('scan') === '请按键…' && (await said()).includes('修饰键'), await said());
+    await page.key('Tab', 'Tab', 9); ok('Tab stays with the browser', await row('scan') === '请按键…' && (await said()).includes('浏览器'), await said());
+    await page.key('Escape'); ok('Esc cancels the recording only', await row('scan') === 'F' && await page.run(() => document.getElementById('binds').open), await row('scan'));
+    await rebind('scan', 'q', 'KeyQ'); ok('a new key is stored', await row('scan') === 'Q' && (await saved()).keys.scan === 'q', await saved());
+    await rebind('retry', 'g', 'KeyG');
+    await rebind('lock', ' ', 'Space', 32);
+    ok('a key in use swaps with its owner and says so', await row('lock') === 'Space' && await row('sweep') === 'X' && (await said()).includes('互换'), [await row('lock'), await row('sweep'), await said()]);
+    await sleep(80); ok('recording Space does not press the button again', await page.run(() => !document.querySelector('.is-recording')));
+    let now = await labels();
+    ok('every label follows at once', now.scan === 'Q' && now.retry === 'G' && now.broken === 'RETRY (G)' && now.strip === '← ↑ ↓ → X Enter Space Q G' && now.rules.includes('Q'), now);
+    await shot('12_key_bindings.png'); await page.key('Escape'); ok('Esc then closes the panel', await page.run(() => !document.getElementById('binds').open));
+
+    await page.key('r', 'KeyR'); await sleep(60); ok('the old retry key is dead', (await state()).state === 'playing');
+    await page.key('g', 'KeyG'); await sleep(60); await settle(); ok('the new one works', (await state()).state === 'ready');
+
+    // A reload keeps everything; the swapped buttons then play a whole opening.
+    await page.goto(page.url); await watch(); await page.run(record); await sleep(250); now = await labels();
+    ok('a reload keeps the bindings', (await saved()).mouse === 'right-open' && now.scan === 'Q' && now.retry === 'G', [await saved(), now]);
+    await open('right', 'left', 'swapped');
+    // FEVER SCAN with its new key, from a board played with the swapped buttons.
+    await page.key('g', 'KeyG'); await sleep(60); await settle();
+    for (let n = 0; n < 200 && !(await state()).fever; n++) { const m = await page.run(nextMove); if (!m || m.kind === 'stuck') break; await click(m.i, m.kind === 'lock' ? 'left' : 'right'); }
+    const ready = await state(); ok('swapped buttons fill FEVER', ready.fever && ready.state === 'playing', ready);
+    await page.key('f', 'KeyF'); await sleep(60); ok('the old scan key is dead', (await state()).scans === ready.scans && (await state()).fever);
+    await page.key('q', 'KeyQ'); await sleep(60); ok('the new scan key fires', (await state()).scans === ready.scans + 1, await state());
+    // Keyboard play with the exchanged pair: X sweeps, Space locks.
+    await page.key('g', 'KeyG'); await sleep(60); await settle(); await page.key('ArrowUp'); await page.key('x', 'KeyX'); await sleep(60);
+    ok('X sweeps now', (await state()).opened >= 9, await state());
+    const flags = (await state()).flags, spot = await page.run(() => { const { game, board } = __nbs; return board.cursor = game.open.findIndex((v) => !v); });
+    await page.key(' ', 'Space', 32); await sleep(60); ok('Space locks now', (await state()).flags === flags + 1 && await at(spot) === 'locked', await state());
+    const star = await page.run(() => __nbs.game.mine.findIndex((m, i) => m && !__nbs.game.flag[i])); await click(star, 'right'); await sleep(60);
+    ok('the opening button can also miss', (await state()).state === 'lost', await state());
+
+    await press('#lang'); await press('#bindsOpen');
+    now = await page.run(() => ({ text: document.getElementById('binds').innerText, help: document.getElementById('ruleList').textContent, strip: document.getElementById('keys').innerText, scan: document.querySelector('#scan kbd').textContent }));
+    ok('English everywhere, with the same keys', !/[\u4e00-\u9fff]/.test(now.text + now.help + now.strip) && /reset defaults/i.test(now.text) && now.scan === 'Q', now);
+    await press('#bindKeys [data-action="scan"]'); ok('English prompt', await row('scan') === 'Press a key…', await row('scan')); await page.key('Escape');
+    await press('#bindsReset'); now = await labels();
+    ok('one button restores all defaults', (await saved()).mouse === 'left-open' && now.scan === 'F' && now.retry === 'R' && now.strip === first.strip && now.broken === first.broken, [await saved(), now]);
+    await press('#bindsClose'); await press('#lang'); ok('the help is back too', (await labels()).rules === first.rules);
+    await page.key('g', 'KeyG'); await sleep(60); ok('the reset key does nothing', (await state()).state === 'lost');
+    await page.key('r', 'KeyR'); await sleep(60); await settle(); ok('R restarts again', (await state()).state === 'ready');
+    await click(60, 'left'); ok('left opens again', (await state()).opened >= 1);
+
+    // Damaged storage falls back instead of breaking the game.
+    const damaged = [
+      ['wrong types', { mouse: 7, keys: 'x' }, 'F', 'R'], ['a missing key', { mouse: 'both', keys: { scan: 'Shift', retry: 'g', lock: null } }, 'F', 'G'],
+      ['two actions on one key', { keys: { scan: 'r' } }, 'F', 'R'], ['null', { mouse: null, keys: null }, 'F', 'R'],
+    ];
+    for (const [name, bad, scan, retry] of damaged) {
+      await page.run((v) => { localStorage.setItem('neon-beat-sweeper', JSON.stringify(v)); }, bad); await page.goto(page.url); now = await labels();
+      ok(`stored ${name}: falls back`, now.scan === scan && now.retry === retry && await page.run(() => document.querySelector('[data-mouse="left-open"]').getAttribute('aria-pressed') === 'true'), now);
+    }
+    await page.run(() => { localStorage.setItem('neon-beat-sweeper', '{broken'); }); await page.goto(page.url); ok('unreadable storage: falls back', (await labels()).scan === 'F');
+
+    // One more button must not crowd the bar at any desktop width.
+    for (const lang of ['zh', 'en']) {
+      if (await page.run(() => document.documentElement.lang.slice(0, 2)) !== lang) await press('#lang');
+      for (const width of [1920, 1440, 1280, 1140]) {
+        await page.size(width, 800); await sleep(120);
+        const bar = await page.run(() => { const r = [...document.querySelectorAll('.topbar .logo, .topbar .track, .topbar .tool, .topbar #volume')].filter((e) => e.offsetWidth).map((e) => [e.id || e.textContent.trim().slice(0, 12), e.getBoundingClientRect()]); const hits = []; r.forEach(([a, p], i) => r.slice(i + 1).forEach(([b, q]) => { if (Math.min(p.right, q.right) - Math.max(p.left, q.left) > 1 && Math.min(p.bottom, q.bottom) - Math.max(p.top, q.top) > 1) hits.push([a, b]); })); return { n: r.length, hits, wide: document.documentElement.scrollWidth - innerWidth, binds: document.getElementById('bindsOpen').offsetWidth }; });
+        ok(`${lang} ${width}: nothing in the top bar overlaps`, bar.n >= 8 && !bar.hits.length && bar.wide <= 0 && bar.binds > 0, bar);
+      }
+    }
+  }),
+  ...[[390, 844], [375, 667], [667, 375]].map(([width, height]) => scenario(`Key bindings ${width}×${height}`, { width, height, scale: 2, mobile: true }, 7, async ({ page, ok, state, press, cell, move, fits, shot }) => {
+    const bar = () => page.run(() => { const r = document.querySelector('.topbar').getBoundingClientRect(), shown = [...document.querySelectorAll('.topbar > *, .topbar .tool')].filter((e) => e.offsetWidth && !e.closest('#deck')).map((e) => e.getBoundingClientRect()); return { h: r.height, out: shown.filter((q) => q.left < 0 || q.right > innerWidth + 0.5 || q.bottom > r.bottom + 1).length }; });
+    for (const lang of ['zh', 'en']) {
+      if (lang === 'en') await page.run(() => document.getElementById('lang').click());
+      await sleep(120); await fits(`${lang} start`);
+      const b = await bar(); if (height > width) ok(`${lang}: the top bar is one row`, b.h <= 60 && !b.out, b);
+      if (await page.run(() => document.getElementById('pick').offsetWidth > 0)) { await press('#pick'); await sleep(260); await fits(`${lang} menu`); }
+      await press('#bindsOpen'); await sleep(120);
+      const d = await page.run(() => { const q = document.getElementById('binds'), r = q.getBoundingClientRect(); return { open: q.open, in: r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight, side: q.scrollWidth - q.clientWidth, below: q.scrollHeight - q.clientHeight, scrolls: getComputedStyle(q).overflowY, cut: [...q.querySelectorAll('button')].filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.textContent), low: Math.min(...[...q.querySelectorAll('button')].map((e) => e.offsetHeight)) }; });
+      ok(`${lang}: the panel fits the screen or scrolls inside it`, d.open && d.in && d.side <= 0 && !d.cut.length && (d.below <= 0 || /auto|scroll/.test(d.scrolls)) && (height < 800 || d.below <= 0), d);
+      ok(`${lang}: its buttons are big enough for a finger`, d.low >= 40, d.low); if (height === 844) await shot(`x_mobile_binds_${lang}.png`);
+      if (lang === 'zh') await press('[data-mouse="right-open"]');
+      await page.run(() => document.getElementById('bindsClose').click());
+    }
+    // Swapped mouse buttons leave the touch controls as they are.
+    await move(await page.run(nextMove)); ok('a tap still sweeps', (await state()).opened >= 9, await state());
+    const star = await page.run(() => __nbs.game.mine.findIndex((m, i) => m && !__nbs.game.flag[i])), c = await cell(star);
+    await page.tap(c.x, c.y, 420); ok('a long press still locks', await page.run((i) => !!__nbs.game.flag[i], star));
+  })),
 ]);
 
 // Smoothness is measured alone, in the busiest act, with a phone's screen and a processor slowed four times.

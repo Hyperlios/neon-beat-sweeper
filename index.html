@@ -23,7 +23,8 @@
         <button class="tool" id="mute" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9v6h4l6 5V4L7 9z"/><path class="on" d="M16 8.5a5 5 0 0 1 0 7M18.6 5.8a9 9 0 0 1 0 12.4"/><path class="off" d="M16.5 9.5l5 5m0-5l-5 5"/></svg></button>
         <input id="volume" type="range" min="0" max="100" step="5">
       </div>
-      <button class="tool" id="motion" type="button" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="on" d="M2 12h4l3-8 5 16 3-8h5"/><path class="off" d="M2 12c3-4 6-4 10 0s7 4 10 0"/></svg><span class="motion-text" data-t="motionOn"></span></button>
+      <button class="tool" id="motion" type="button" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="on" d="M2 12h4l3-8 5 16 3-8h5"/><path class="off" d="M2 12c3-4 6-4 10 0s7 4 10 0"/></svg><span class="tool-label" data-t="motionOn"></span></button>
+      <button class="tool" id="bindsOpen" type="button" aria-haspopup="dialog"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="line" d="M4 6h16a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2zM6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></svg><span class="tool-label" data-t="bindsTitle"></span></button>
       <button class="tool tool-text" id="help" type="button">?</button>
     </div>
   </header>
@@ -38,11 +39,11 @@
       <div class="slot" id="slot"></div>
       <div class="broken" id="broken" hidden>
         <p class="broken-title">BEAT BROKEN</p>
-        <button class="btn btn-hot" id="brokenRetry" type="button">RETRY (R)</button>
+        <button class="btn btn-hot" id="brokenRetry" type="button"></button>
       </div>
       <div class="fever" id="fever">
         <div class="fever-bar" role="progressbar" aria-label="FEVER" aria-valuemin="0" aria-valuemax="100"><i id="meter"></i><span id="feverText">FEVER</span></div>
-        <button class="btn scan" id="scan" type="button" disabled><span>FEVER SCAN</span><kbd>F</kbd></button>
+        <button class="btn scan" id="scan" type="button" disabled><span>FEVER SCAN</span><kbd data-key="scan"></kbd></button>
       </div>
     </section>
     <section class="play">
@@ -61,7 +62,7 @@
           <button type="button" data-mode="sweep" aria-pressed="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 3l16 8-7 2-3 7z"/></svg><span data-t="sweep"></span></button>
           <button type="button" data-mode="lock" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2l3 6.6 7.2.7-5.4 4.8 1.6 7L12 17.4 5.6 21l1.6-7L1.8 9.3 9 8.6z"/></svg><span data-t="lock"></span></button>
         </div>
-        <button class="btn retry" id="retry" type="button"><span data-t="retry"></span><kbd>R</kbd></button>
+        <button class="btn retry" id="retry" type="button"><span data-t="retry"></span><kbd data-key="retry"></kbd></button>
       </div>
     </section>
   </main>
@@ -88,7 +89,23 @@
   <h2 id="rulesTitle" data-t="rulesTitle"></h2>
   <dl class="rule-list" id="ruleList"></dl>
   <div class="keys" id="keys"></div>
-  <button class="btn btn-hot" id="rulesClose" type="button" data-t="close"></button>
+  <div class="rules-buttons">
+    <button class="btn btn-hot" id="rulesClose" type="button" data-t="close"></button>
+    <button class="btn" id="rulesBinds" type="button" data-t="bindsTitle"></button>
+  </div>
+</dialog>
+<dialog class="rules binds" id="binds" aria-labelledby="bindsTitle">
+  <h2 id="bindsTitle" data-t="bindsTitle"></h2>
+  <div class="bind-mouse" id="bindMouse" role="group">
+    <button type="button" data-mouse="left-open" data-t="mouseLeft"></button>
+    <button type="button" data-mouse="right-open" data-t="mouseRight"></button>
+  </div>
+  <div class="bind-keys" id="bindKeys"></div>
+  <p class="bind-message" id="bindMessage" role="status"></p>
+  <div class="rules-buttons">
+    <button class="btn btn-hot" id="bindsClose" type="button" data-t="close"></button>
+    <button class="btn" id="bindsReset" type="button" data-t="bindsReset"></button>
+  </div>
 </dialog>
 <p class="sr" id="cellStatus" aria-live="polite"></p>
 <script type="module" src="src/main.js"></script>

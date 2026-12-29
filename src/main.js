@@ -6,6 +6,7 @@ import { actAt } from './world.js';
 import { SlimeCharacter as Character } from './character_slime.js'; // the one line to change for a new character
 import { STRINGS } from './i18n.js';
 import { Spring } from './spring.js';
+import { ACTIONS, DEFAULT_KEYS, MOUSE, actionOf, bind, cleanKeys, cleanMouse, keyLabel, keyOf, refuse } from './keys.js';
 
 const $ = (id) => document.getElementById(id);
 const app = $('app'), canvas = $('board'), area = $('area');
@@ -16,6 +17,8 @@ const RAINBOW = ['#FF8AC4', '#FFE66B', '#7CF7C4', '#7ED9FF', '#C4A2FF'];
 // Storage can be blocked inside an iframe, so the game never depends on it.
 const save = { best: {}, lang: /^zh/i.test(navigator.language) ? 'zh' : 'en', volume: 1, muted: false, calm: matchMedia('(prefers-reduced-motion: reduce)').matches, track: 0 };
 try { Object.assign(save, JSON.parse(localStorage.getItem(KEY) || '{}')); } catch { /* private mode */ }
+save.mouse = cleanMouse(save.mouse);
+save.keys = cleanKeys(save.keys);
 const store = () => { try { localStorage.setItem(KEY, JSON.stringify(save)); } catch { /* private mode */ } };
 
 const character = await Character.load();
@@ -30,6 +33,7 @@ const stage = new Stage($('back'), $('fx'), character);
 
 let game, track, mode = 'sweep', touch = null, last = performance.now(), feverUntil = 0, shownScore = 0, resultTimer = 0, feverOn = false, second = -1, pulseOn = false, shoutEnd = 0, shoutWeight = 0, strikes = 0;
 // The act on stage, the acts already announced this run, and the magnified view for small screens.
+let recording = null; // the action waiting for its new key
 let actNow = -1, seen = new Set(), zoom = 1, pan = { x: 0, y: 0 };
 const HOLD = 260, SLIP = 10, ZOOM = 1.5;
 // The two phone layouts; styles.css uses the same two queries. "side" is a phone held on its side.
@@ -68,16 +72,10 @@ function applyLanguage() {
     s.className = 'layer'; s.textContent = name; s.style.setProperty('--mix', `${i * 25}%`);
     return s;
   }));
-  $('ruleList').replaceChildren(...[1, 2, 3, 4, 5, 6].flatMap((n) => {
-    const dt = document.createElement('dt'), dd = document.createElement('dd');
-    [dt.textContent, dd.textContent] = t[`rule${n}`];
-    return [dt, dd];
-  }));
-  $('keys').replaceChildren(...t.keys.map(([key, label]) => {
-    const s = document.createElement('span'), k = document.createElement('kbd');
-    k.textContent = key; s.append(k, label);
-    return s;
-  }));
+  $('bindsOpen').title = t.bindsTitle;
+  $('bindsOpen').setAttribute('aria-label', t.bindsTitle);
+  $('bindMouse').setAttribute('aria-label', t.mouseLabel);
+  showBindings();
   if (game?.result) fillResult();
   applySettings();
   showLayers();
@@ -96,6 +94,41 @@ function applySettings() {
   document.documentElement.classList.toggle('calm', save.calm);
   board.reduced = stage.reduced = save.calm;
   audio.setVolume(save.volume, save.muted);
+}
+const fill = (text, values) => text.replace(/\{(\w+)\}/g, (_, name) => values[name]);
+const mouseNames = () => {
+  const names = [T().leftButton, T().rightButton];
+  if (save.mouse === 'right-open') names.reverse();
+  return { open: names[0], lock: names[1] };
+};
+// Every place that names a key or a mouse button is written here, from the bindings in use.
+function showBindings() {
+  const t = T(), { keys } = save, label = (action) => keyLabel(keys[action]);
+  for (const el of document.querySelectorAll('[data-key]')) el.textContent = label(el.dataset.key);
+  $('brokenRetry').textContent = `RETRY (${label('retry')})`;
+  const names = { ...mouseNames(), scan: label('scan') };
+  $('ruleList').replaceChildren(...[1, 2, 3, 4, 5, 6].flatMap((n) => {
+    const dt = document.createElement('dt'), dd = document.createElement('dd');
+    [dt.textContent, dd.textContent] = t[`rule${n}`].map((text) => fill(text, names));
+    return [dt, dd];
+  }));
+  const groups = { move: ['left', 'up', 'down', 'right'], sweep: ['sweep', 'sweep2'], lock: ['lock'], scan: ['scan'], retry: ['retry'] };
+  $('keys').replaceChildren(...Object.entries(groups).map(([name, actions]) => {
+    const s = document.createElement('span');
+    s.append(...actions.map((action) => {
+      const k = document.createElement('kbd');
+      k.textContent = label(action);
+      return k;
+    }), t.keys[name]);
+    return s;
+  }));
+  for (const b of $('bindMouse').children) b.setAttribute('aria-pressed', String(b.dataset.mouse === save.mouse));
+  for (const b of $('bindKeys').children) {
+    const { action } = b.dataset, on = recording === action;
+    b.firstChild.textContent = t.actions[action];
+    b.lastChild.textContent = on ? t.pressKey : label(action);
+    b.classList.toggle('is-recording', on);
+  }
 }
 // On a phone the three tracks wait behind one button in the top bar.
 function openDeck(open) {
@@ -160,7 +193,7 @@ function layout() {
   seat($('layers'), small ? $('fever') : $('hud'), small ? null : $('zoom'));
   seat($('mineStat'), small ? $('pick').parentElement : $('hud'), small ? $('lang').parentElement : $('layers'));
   seat($('timeStat'), small ? $('pick').parentElement : $('hud'), small ? $('lang').parentElement : $('zoom'));
-  seat($('motion'), small ? $('deck') : $('lang').parentElement, small ? null : $('help'));
+  for (const id of ['motion', 'bindsOpen']) seat($(id), small ? $('deck') : $('lang').parentElement, small ? null : $('help'));
   if (!small) openDeck(false);
   const w = area.clientWidth, h = area.clientHeight;
   const size = Math.floor(Math.max(200, Math.min(w, h * track.cols / track.rows)));
@@ -359,7 +392,11 @@ canvas.addEventListener('pointerdown', (e) => {
   board.cursor = -1;
   if (e.pointerType === 'mouse') {
     // The cell answers on the press, like a rhythm-game key.
-    if (e.button === 2) act('lock', i, onBeat); else if (e.button === 0) { board.press = i; act(mode, i, onBeat); }
+    // On an open number every button does the same: it opens the remaining neighbours.
+    const opens = save.mouse === 'right-open' ? 2 : 0;
+    if (e.button === opens) { board.press = i; act(mode, i, onBeat); }
+    else if (e.button === 2 - opens) act('lock', i, onBeat);
+    else if (e.button === 1 && game.open[i]) act('sweep', i, onBeat);
     return;
   }
   if (touch) { endTouch(); return; } // a second finger is never a move
@@ -411,27 +448,33 @@ for (const type of ['touchstart', 'touchend', 'pointerdown', 'pointerup', 'click
   audio.unlock();
 }, { capture: true, passive: true });
 addEventListener('contextmenu', (e) => e.preventDefault());
+canvas.addEventListener('mousedown', (e) => { if (e.button === 1) e.preventDefault(); }); // no autoscroll
 
+const dialogOpen = () => $('rules').open || $('binds').open;
+const STEPS = { left: [-1, 0], right: [1, 0], up: [0, -1], down: [0, 1] };
 addEventListener('keydown', (e) => {
-  if (e.ctrlKey || e.metaKey || e.altKey || $('rules').open) return;
-  const key = e.key.toLowerCase();
-  if (key === 'escape' && $('deck').classList.contains('open')) { openDeck(false); $('pick').focus(); return; }
-  if (key === 'r') { change(); return; }
-  if (!$('result').hidden) { if (key === 'escape') $('result').hidden = true; return; }
-  if (key === 'f') return scan();
-  const free = document.activeElement === canvas || document.activeElement === document.body;
-  if (!free) return;
-  const step = { arrowleft: [-1, 0], arrowright: [1, 0], arrowup: [0, -1], arrowdown: [0, 1] }[key];
+  if (e.ctrlKey || e.metaKey || e.altKey || dialogOpen()) return;
+  const key = keyOf(e), action = actionOf(save.keys, key), at = document.activeElement;
+  if (key === 'escape') {
+    if ($('deck').classList.contains('open')) { openDeck(false); $('pick').focus(); } else $('result').hidden = true;
+    return;
+  }
+  // The slider, and a button reached with Tab, keep the keys that work them.
+  if (at?.matches('input') ? key.length > 1 : at?.matches('button:focus-visible') && (key === ' ' || key === 'enter')) return;
+  if (!action || (action !== 'retry' && !$('result').hidden)) return;
+  e.preventDefault();
+  const step = STEPS[action];
+  if (e.repeat && !step) return;
+  if (action === 'retry') { change(); return; }
+  if (action === 'scan') { scan(); return; }
+  canvas.focus({ preventScroll: true });
   if (step) {
-    e.preventDefault();
     const c = board.cursor < 0 ? Math.floor(game.size / 2) : board.cursor;
     const x = c % track.cols + (board.cursor < 0 ? 0 : step[0]), y = Math.floor(c / track.cols) + (board.cursor < 0 ? 0 : step[1]);
     if (x >= 0 && y >= 0 && x < track.cols && y < track.rows) board.cursor = y * track.cols + x;
     describe(board.cursor);
-  } else if ((key === ' ' || key === 'enter' || key === 'x') && board.cursor >= 0) {
-    e.preventDefault();
-    if (e.repeat) return;
-    act(key === 'x' ? 'lock' : 'sweep', board.cursor, isOnBeat(phase()));
+  } else if (board.cursor >= 0) {
+    act(action === 'lock' ? 'lock' : 'sweep', board.cursor, isOnBeat(phase()));
     if (game.state !== 'lost') describe(board.cursor);
   }
 });
@@ -455,7 +498,64 @@ $('volume').oninput = (e) => { save.volume = e.target.value / 100; save.muted = 
 $('motion').onclick = () => { save.calm = !save.calm; store(); applySettings(); };
 $('help').onclick = () => $('rules').showModal();
 $('rulesClose').onclick = () => $('rules').close();
-$('rules').onclick = (e) => { if (e.target === $('rules')) $('rules').close(); };
+for (const id of ['rules', 'binds']) $(id).onclick = (e) => { if (e.target === $(id)) $(id).close(); };
+
+// ---- key bindings -------------------------------------------------------------------------------
+$('bindKeys').append(...ACTIONS.map((action) => {
+  const b = document.createElement('button');
+  b.type = 'button'; b.dataset.action = action;
+  b.append(document.createElement('span'), document.createElement('b'));
+  b.onclick = () => { if (recording === action) record(null); else record(action); };
+  return b;
+}));
+const say = (text, values = {}) => { $('bindMessage').textContent = fill(text, values); };
+function record(action) {
+  recording = action;
+  say(T().bindHint);
+  showBindings();
+}
+function openBindings() {
+  $('rules').close(); openDeck(false);
+  record(null);
+  $('binds').showModal();
+}
+$('bindsOpen').onclick = $('rulesBinds').onclick = openBindings;
+$('bindsClose').onclick = () => $('binds').close();
+// The keys answer at once after closing, whatever had the focus before.
+$('binds').addEventListener('close', () => { record(null); canvas.focus({ preventScroll: true }); });
+$('binds').addEventListener('cancel', (e) => { if (recording) { e.preventDefault(); record(null); } });
+$('binds').addEventListener('pointerdown', (e) => {
+  if (recording && e.target.closest('button')?.dataset.action !== recording) record(null);
+}, { capture: true });
+$('bindMouse').onclick = (e) => {
+  const mouse = e.target.closest('button')?.dataset.mouse;
+  if (!mouse) return;
+  save.mouse = mouse; store(); showBindings();
+  say(T().bindMouseDone, mouseNames());
+};
+$('bindsReset').onclick = () => {
+  save.mouse = MOUSE[0]; save.keys = { ...DEFAULT_KEYS }; store();
+  record(null); say(T().bindReset);
+};
+let taken = null; // the physical key just recorded; until it is let go it must not press a button as well
+addEventListener('keydown', (e) => {
+  if (!recording) {
+    if (e.repeat && e.code === taken) { e.preventDefault(); e.stopPropagation(); }
+    return;
+  }
+  e.preventDefault(); e.stopPropagation();
+  if (e.repeat) return;
+  taken = e.code;
+  if (e.key === 'Escape') { record(null); return; }
+  const t = T(), no = refuse(e);
+  if (no) { say(no === 'modifier' ? t.bindModifier : t.bindReserved); return; }
+  const action = recording, key = keyOf(e), other = bind(save.keys, action, key);
+  store(); record(null);
+  say(other ? t.bindSwap : t.bindDone, {
+    action: t.actions[action], key: keyLabel(key), other: t.actions[other], otherKey: keyLabel(save.keys[other] ?? ''),
+  });
+}, { capture: true });
+addEventListener('keyup', (e) => { if (e.code === taken) { taken = null; e.preventDefault(); e.stopPropagation(); } }, { capture: true });
 
 let resizing = 0;
 const relayout = () => { cancelAnimationFrame(resizing); resizing = requestAnimationFrame(layout); };
@@ -469,7 +569,7 @@ function frame(now) {
   requestAnimationFrame(frame);
   const dt = Math.min(0.1, Math.max(0, (now - last) / 1000));
   last = now;
-  if (!$('rules').open) game.tick(dt);
+  if (!dialogOpen()) game.tick(dt);
   const beat = audio.getBeat(), ph = audio.getBeatPhase();
   const show = game.state !== 'lost' && (game.fever || now < feverUntil || game.state === 'won');
   if (show !== feverOn) {

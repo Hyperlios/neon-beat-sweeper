@@ -29,7 +29,7 @@ svg { width: 1.25em; height: 1.25em; fill: currentColor; flex: none; }
 #app { position: relative; z-index: 1; min-height: 100%; height: 100vh; height: 100dvh; display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 10px; padding: 14px 24px 16px; }
 
 /* top bar */
-.topbar { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 18px; }
+.topbar { display: grid; grid-template-columns: minmax(max-content, 1fr) auto minmax(max-content, 1fr); align-items: center; gap: 18px; }
 .logo { display: flex; flex-direction: column; font: italic 900 25px/0.95 var(--display); white-space: nowrap; }
 .logo-en { text-shadow: 2px 2px 0 var(--ink), 3px 3px 0 var(--ink); }
 .logo b { color: var(--c2); font-weight: 900; }
@@ -47,14 +47,14 @@ svg { width: 1.25em; height: 1.25em; fill: currentColor; flex: none; }
 .track:hover { background: var(--panel-2); transform: skewX(var(--skew)) translateY(-2px); }
 .track[aria-pressed="true"] { background: var(--t); color: var(--ink); }
 .track[aria-pressed="true"] .track-no, .track[aria-pressed="true"] .track-info { color: var(--ink); }
-.pick, .motion-text { display: none; }
+.pick, .tool-label { display: none; }
 .deck { min-width: 0; }
 .tools { display: flex; justify-content: flex-end; align-items: center; gap: 8px; }
 .tool {
   min-width: 42px; height: 42px; display: grid; place-items: center; background: var(--panel); border: 3px solid var(--ink); border-radius: 10px; box-shadow: 2px 3px 0 rgb(8 2 24 / .55);
 }
 .tool:hover { background: var(--panel-2); }
-.tool svg path.on, .tool svg path.off { fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+.tool svg path.on, .tool svg path.off, .tool svg path.line { fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
 .tool .off, .tool.is-off .on { display: none; }
 .tool.is-off .off { display: inline; }
 .tool-text { font: italic 900 17px/1 var(--display); padding: 0 8px; }
@@ -170,13 +170,46 @@ kbd { font: 600 12px/1 var(--display); padding: 3px 7px; border-radius: 5px; bac
 .rule-list dt { font: italic 900 17px/1.2 var(--display); color: var(--c3); white-space: nowrap; }
 .rule-list dd { font: 400 15px/1.5 var(--body); }
 .keys { display: flex; flex-wrap: wrap; gap: 8px 18px; border-top: 3px solid var(--line); padding-top: 14px; margin-bottom: 18px; font-size: 14px; }
-.keys kbd { margin-right: 7px; font-size: 13px; }
+.keys kbd { margin-right: 4px; font-size: 13px; }
+.keys kbd:last-of-type { margin-right: 7px; }
+.rules-buttons { display: flex; flex-wrap: wrap; gap: 12px; }
 
-@media (max-width: 1140px) and (min-width: 900px) and (min-height: 520px) {
+/* key bindings */
+.bind-mouse, .bind-keys { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 18px; }
+.bind-mouse { padding: 5px; gap: 5px; border-radius: 13px; background: var(--ink); }
+.bind-mouse button { word-break: keep-all; min-height: 46px; padding: 6px 10px; border-radius: 9px; font: 600 15px/1.25 var(--body); color: var(--soft); }
+.bind-mouse button:hover { color: #fff; }
+.bind-mouse button[aria-pressed="true"] { background: var(--c1); color: var(--ink); }
+.bind-keys button { min-height: 46px; padding: 5px 6px 5px 14px; border-radius: 11px; border: 2px solid var(--line); display: flex; align-items: center; justify-content: space-between; gap: 8px; text-align: left; font: 400 15px/1.2 var(--body); }
+.bind-keys button:hover { background: var(--panel-2); }
+.bind-keys b { min-width: 46px; padding: 8px 9px; border-radius: 7px; background: rgb(255 255 255 / .16); font: 600 14px/1 var(--display); text-align: center; white-space: nowrap; }
+.bind-keys .is-recording { border-color: var(--c2); }
+.bind-keys .is-recording b { background: var(--c2); color: var(--ink); font-family: var(--body); }
+.bind-message { min-height: 3em; margin: 14px 0 12px; font: 400 14px/1.5 var(--body); color: var(--soft); }
+
+/* the top bar keeps its one row on a narrower desktop */
+@media (max-width: 1400px) and (min-width: 900px) and (min-height: 520px) {
+  .topbar { gap: 14px; }
+  .tools, .sound { gap: 5px; }
+  .track { padding: 6px 12px 5px; }
+  #volume { width: 60px; }
+}
+@media (max-width: 1260px) and (min-width: 900px) and (min-height: 520px) {
   .logo-cn, #volume { display: none; }
   .logo { font-size: 20px; }
   .track { padding: 6px 10px 5px; }
   .logo-en b { display: block; }
+}
+@media (max-width: 1060px) and (min-width: 900px) and (min-height: 520px) {
+  .topbar { gap: 10px; }
+  .tools { gap: 3px; }
+  .tool { min-width: 38px; }
+  .tracks { gap: 6px; }
+  .track { padding: 6px 7px 5px; column-gap: 6px; }
+  .track-no { font-size: 19px; }
+  .track-name { font-size: 13px; }
+  .track-info { font-size: 11px; }
+  .logo { font-size: 18px; }
 }
 
 @media (max-width: 899px), (orientation: landscape) and (max-height: 519px) {
@@ -208,7 +241,9 @@ kbd { font: 600 12px/1 var(--display); padding: 3px 7px; border-radius: 5px; bac
   .track-name { font-size: 17px; }
   .track-info { font-size: 13px; }
   .deck .tool { width: 100%; height: 44px; display: flex; align-items: center; justify-content: center; gap: 8px; font: 400 14px/1 var(--body); }
-  .deck .motion-text { display: inline; }
+  .deck .tool-label { display: inline; }
+  .bind-keys .is-recording span { display: none; }
+  .bind-keys .is-recording b { flex: 1; }
 
   /* The stage: she fills it, everything else floats over its corners and its lower edge. */
   main { gap: 6px; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); }
@@ -268,5 +303,5 @@ kbd { font: 600 12px/1 var(--display); padding: 3px 7px; border-radius: 5px; bac
 }
 @media (orientation: landscape) and (max-width: 760px) { .pick b, .pick::after { display: none; } .pick { min-width: 0; padding: 0 6px; font-size: 11px; } }
 @media (min-width: 900px) and (min-height: 520px) and (max-height: 560px) { #app { height: auto; } .board-area { min-height: 440px; } }
-@media (hover: none) { kbd { display: none; } }
+@media (hover: none) { kbd, .keys { display: none; } }
 .calm *, .calm *::before { animation-duration: .01s !important; animation-iteration-count: 1 !important; transition-duration: .01s !important; }
