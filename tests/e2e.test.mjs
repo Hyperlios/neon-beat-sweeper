@@ -16,7 +16,14 @@ const state = () => { const { game } = __nbs; return { state: game.state, opened
 const overflow = () => ({ inner: innerWidth, scroll: document.documentElement.scrollWidth, out: [...document.querySelectorAll('#app *')].filter((e) => { if (e.id === 'board' && document.getElementById('zoom').getAttribute('aria-pressed') === 'true') return false; /* #area clips the zoomed board */ const r = e.getBoundingClientRect(); return r.width > 1 && (r.right > innerWidth + 1 || r.left < -1); }).map((e) => e.id || e.className).slice(0, 5) });
 
 // Everything the player must reach is on one screen, clear of the notch and the home bar.
-const screen = (top, bottom) => ({ scroll: document.documentElement.scrollHeight - innerHeight, out: ['tracks', 'slot', 'score', 'fever', 'area', 'modes', 'scan', 'retry'].filter((id) => { const r = document.getElementById(id).getBoundingClientRect(); return !r.width || r.top < top - 0.5 || r.bottom > innerHeight - bottom + 0.5; }) });
+const screen = (top, bottom) => ({ scroll: document.documentElement.scrollHeight - innerHeight, out: [document.getElementById('pick').offsetWidth ? 'pick' : 'tracks', 'slot', 'score', 'fever', 'area', 'modes', 'scan', 'retry'].filter((id) => { const r = document.getElementById(id).getBoundingClientRect(); return !r.width || r.top < top - 0.5 || r.bottom > innerHeight - bottom + 0.5; }) });
+// The stage of a phone: tall enough, one slim bar above it, and the performer fills it with her face in view.
+const roomy = async (page, ok, low, high) => {
+  const s = await page.run(() => { const r = document.getElementById('slot').getBoundingClientRect(), b = document.getElementById('area').getBoundingClientRect(), c = __nbs.character, stage = __nbs.stage.slot; const face = c.bend(0.62); return { bar: r.top, h: r.height, board: b.width, size: c.size / stage.h, face: { x: (face.x - stage.x) / stage.w, y: (c.box.floor + (face.y ?? 0) - stage.y) / stage.h }, bars: document.querySelector('.tracks').closest('.deck').classList.contains('open') }; });
+  ok(`stage is ${low}–${high} px high under one bar`, s.h >= low && s.h <= high + 0.5 && s.bar <= 60 && !s.bars, s);
+  ok('the board uses the width', s.board >= (low < 200 ? 340 : 360), s);
+  ok('the performer fills the stage', s.size > 1.2, s);
+};
 const thumbs = () => Math.min(...[...document.querySelectorAll('#modes button, #scan, #retry')].map((e) => e.getBoundingClientRect().height));
 // Notes every call that the show makes, without changing what it does.
 const record = () => {
@@ -41,7 +48,11 @@ async function scenario(name, options, seed, body) {
   const kit = {
     page, ok, cell, move, state: () => page.run(state),
     shot: async (file) => { if (shots) await writeFile(join(shots, file), await page.shot()); },
-    press: async (selector) => { const p = await page.run((q) => { const r = document.querySelector(q).getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; }, selector); if (options.mobile) await page.tap(p.x, p.y); else await page.click(p.x, p.y); await sleep(60); },
+    press: async (selector) => { const p = await page.run((q) => { const r = document.querySelector(q).getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; }, selector); if (options.mobile) await page.tap(p.x, p.y); else await page.click(p.x, p.y); await sleep(60); await kit.settle(); },
+    /** The curtain has left: the new game is on and nothing covers it. */
+    settle: () => page.until(() => !document.getElementById('wipe').getAnimations().length),
+    /** Picks track k (1–3); on a phone through the button in the top bar. */
+    track: async (k) => { if (await page.run(() => document.getElementById('pick').offsetWidth > 0)) { await kit.press('#pick'); await sleep(260); } await kit.press(`.track:nth-child(${k})`); },
     /** Logic-only play until `stop` is true or the game ends. */
     play: async (stop = () => false, gap = 15) => { for (let n = 0; n < 400; n++) { const m = await page.run(nextMove); if (!m) return n; if (m.kind === 'stuck') throw new Error('board needs a guess'); await move(m); await sleep(gap); if (stop(await page.run(state))) return n; } throw new Error('too many moves'); },
     fits: async (label) => { const o = await page.run(overflow); ok(`${label}: no sideways overflow`, o.inner === options.width && o.scroll <= o.inner && !o.out.length, o); },
@@ -56,7 +67,7 @@ async function scenario(name, options, seed, body) {
 }
 
 await Promise.all([
-  scenario('Candy Pop full clear', DESKTOP, 7, async ({ page, ok, state, shot, play, move, press, fits }) => {
+  scenario('Candy Pop full clear', DESKTOP, 7, async ({ page, ok, state, shot, play, move, press, fits, track, settle }) => {
     await fits('start');
     ok('starts in Chinese', await page.run(() => document.documentElement.lang === 'zh-CN'));
     await sleep(500); await shot('01_candy_pop_start.png');
@@ -80,12 +91,12 @@ await Promise.all([
     await page.run(() => document.getElementById('lang').click());
     ok('result switches to English', await page.run(() => document.documentElement.lang === 'en' && !/[\u4e00-\u9fff]/.test(document.getElementById('result').innerText)));
     await sleep(100); await shot('x_result_en.png');
-    await page.key('r', 'KeyR');
+    await page.key('r', 'KeyR'); await sleep(60); await settle();
     ok('R restarts', (await state()).state === 'ready' && await page.run(() => document.getElementById('result').hidden));
   }),
 
-  scenario('Cyber Pulse scan and miss', DESKTOP, 11, async ({ page, ok, state, shot, play, move, press, cell, fits }) => {
-    await press('.track:nth-child(2)');
+  scenario('Cyber Pulse scan and miss', DESKTOP, 11, async ({ page, ok, state, shot, play, move, press, cell, fits, track, settle }) => {
+    await track(2);
     ok('track switch', (await state()).id === 'cyber');
     await play((s) => s.meter >= 60);
     ok('the cheer stays behind the performer', await page.run(() => { const { x, y } = __nbs.stage.heart; const cheer = [...__nbs.stage.parts, ...__nbs.stage.rings].filter((e) => e.x === x && e.y === y); return cheer.length > 0 && cheer.every((e) => e.back); }));
@@ -114,11 +125,11 @@ await Promise.all([
     ok('retry button restarts', (await state()).state === 'ready' && await page.run(() => document.getElementById('broken').hidden));
   }),
 
-  scenario('Starlight fever', DESKTOP, 5, async ({ page, ok, state, shot, play, press, cell, fits }) => {
-    await press('.track:nth-child(3)');
+  scenario('Starlight fever', DESKTOP, 5, async ({ page, ok, state, shot, play, press, cell, fits, track, settle }) => {
+    await track(3);
     await play((s) => s.fever && s.opened > 90, 20);
     for (let i = 0; i < 40 && await page.run(() => __nbs.stage.calls.length > 0); i++) await sleep(25);
-    await page.until(() => { const c = __nbs.character; return c.pose === 'fever' && performance.now() - c.poseAt > 80 && performance.now() - c.poseAt < 200; }); await shot('03_fever_mode_overdrive.png'); await fits('fever');
+    await page.run(() => new Promise((done) => { const c = __nbs.character; c.trigger('COMBO_SMASH', performance.now(), { power: 0.8, side: 1 }); const f = () => (c.pose === 'fever' && performance.now() - c.poseAt > 120 ? done() : requestAnimationFrame(f)); f(); })); await shot('03_fever_mode_overdrive.png'); await fits('fever');
     ok('FEVER on Starlight', (await state()).fever);
     const chord = await page.run(() => { const { game: g } = __nbs; for (let i = 0; i < g.size; i++) { if (!g.open[i] || !g.number[i]) continue; const x = i % g.cols, near = []; for (let d = -1; d < 2; d++) for (let e = -1; e < 2; e++) { const a = x + d, b = Math.floor(i / g.cols) + e; if ((d || e) && a >= 0 && b >= 0 && a < g.cols && b < g.rows) near.push(b * g.cols + a); } const mines = near.filter((n) => g.mine[n] && !g.flag[n]), safe = near.filter((n) => !g.mine[n] && !g.open[n]); if (safe.length) return { i, mines, safe }; } return null; });
     for (const m of chord.mines) { const c = await cell(m); await page.click(c.x, c.y, 'right'); }
@@ -142,8 +153,14 @@ await Promise.all([
     ok('keyboard play works', (await state()).state === 'playing');
   }),
 
-  scenario('Phone 390×844', { width: 390, height: 844, scale: 2, mobile: true }, 7, async ({ page, ok, state, shot, play, press, cell, move, fits }) => {
-    await fits('start');
+  scenario('Phone 390×844', { width: 390, height: 844, scale: 2, mobile: true }, 7, async ({ page, ok, state, shot, play, press, cell, move, fits, track, settle }) => {
+    await fits('start'); await roomy(page, ok, 215, 245);
+    await press('#pick'); await sleep(300);
+    const menu = await page.run(() => { const d = document.getElementById('deck').getBoundingClientRect(), t = [...document.querySelectorAll('.track')].map((e) => e.getBoundingClientRect()); return { open: document.getElementById('pick').getAttribute('aria-expanded'), n: t.length, low: Math.min(...t.map((r) => r.height)), fit: d.left >= 0 && d.right <= innerWidth && d.bottom <= innerHeight, top: t.every((r) => document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)?.closest('.track')) }; });
+    ok('the track menu opens over the stage with three choices', menu.open === 'true' && menu.n === 3 && menu.low >= 44 && menu.fit && menu.top, menu); await fits('track menu'); await shot('10_mobile_390_track_drawer.png');
+    const shut = () => page.run(() => document.getElementById('pick').getAttribute('aria-expanded') === 'false' && !document.elementFromPoint(innerWidth / 2, 130)?.closest('.deck'));
+    await page.tap(195, 500); await sleep(300); ok('a tap elsewhere closes it', await shut());
+    await track(2); await sleep(250); ok('choosing a track starts it and closes the menu', (await state()).id === 'cyber' && await shut()); await track(1);
     for (let n = 0; n < 7; n++) await move(await page.run(nextMove));
     const s = await state(); ok('tap sweeps and long press locks', s.state === 'playing' && s.opened >= 9 && s.flags >= 1, s);
     await sleep(400); await fits('midgame'); await shot('06_mobile_390.png');
@@ -153,15 +170,15 @@ await Promise.all([
     await page.tap(c.x, c.y); ok('LOCK mode locks on tap', await page.run((i) => !!__nbs.game.flag[i], target));
     await press('[data-mode="sweep"]');
     await play(); await page.until(() => !document.getElementById('result').hidden); await sleep(1000); await fits('result'); await shot('x_mobile_result.png');
-    await press('#again'); await press('.track:nth-child(3)'); await sleep(150); await fits('15×15');
+    await press('#again'); await track(3); await sleep(150); await fits('15×15');
     const cellSize = await page.run(() => __nbs.board.cell / __nbs.board.dpr); ok('15×15 cells stay tappable', cellSize >= 23, cellSize);
     await move(await page.run(nextMove)); await move({ kind: 'sweep', i: await page.run(() => __nbs.game.mine.indexOf(1) < 0 ? __nbs.game.mine.findIndex(Boolean) : __nbs.game.mine.indexOf(1)) });
     await sleep(700); ok('the character reacts to the miss', (await page.run(() => __log.moves)).includes('MISS_RECOIL')); ok('no cheer is left over the miss', await page.run(() => !__nbs.stage.calls.length && !__nbs.stage.title)); ok('miss on phone', (await state()).state === 'lost'); await fits('miss'); await shot('x_mobile_miss.png');
   }),
 
   // The world of each track grows act by act, answers every move, and never skips ahead for a held FEVER.
-  ...['candy', 'cyber', 'starlight'].map((id, k) => scenario(`Four acts: ${id}`, DESKTOP, [1, 1, 3][k], async ({ page, ok, state, shot, move, play }) => {
-    await page.run((n) => document.querySelectorAll('.track')[n].click(), k); await sleep(200);
+  ...['candy', 'cyber', 'starlight'].map((id, k) => scenario(`Four acts: ${id}`, DESKTOP, [1, 1, 3][k], async ({ page, ok, state, shot, move, play, track, settle }) => {
+    await track(k + 1); await sleep(140);
     const looks = [], ends = [0.25, 0.55, 0.82, 1.01];
     for (let a = 0; a < 4; a++) {
       const from = [0.02, 0.38, 0.66, 0.88][a];
@@ -169,7 +186,6 @@ await Promise.all([
       // Let the cross-fade, the headline and any FEVER glimpse pass, then look at the act itself.
       await page.until((want) => __nbs.stage.world.act === want && Math.abs(__nbs.stage.world.at - want) < 0.02 && !__nbs.stage.calls.length && !__nbs.stage.title, a);
       looks.push(await page.run(() => ({ p: __nbs.game.progress, act: __nbs.stage.world.act, wake: __nbs.stage.world.wake, lit: __nbs.stage.world.lit })));
-      await page.until(() => { const age = performance.now() - __nbs.character.poseAt; return age > 130 && age < 230; });
       await shot(`act_${id}_${a + 1}.png`);
     }
     ok('each act holds its own stretch of the board', looks.every((l, a) => l.act === a && l.p < ends[a]), looks);
@@ -182,12 +198,12 @@ await Promise.all([
     const log = await page.run(() => __log);
     ok('four titles, in order, once each', log.titles.map((t) => t.act).join() === '0,1,2,3' && new Set(log.titles.map((t) => t.name)).size === 4 && log.titles.every((t) => t.no && t.name), log.titles);
     ok('three transitions sound', log.sweeps === 3, log.sweeps);
-    ok('the character is cued for sweeps, locks, FEVER and the clear', ['FLAG_WINK', 'FEVER_DANCE', 'VICTORY_ENCORE'].every((m) => log.moves.includes(m)) && ['idle_a', 'idle_b', 'strike_l', 'strike_r', 'flag_wink', 'fever', 'victory'].every((p) => log.poses.includes(p)) && log.moves.some((m) => m.startsWith('STRIKE_')), [[...new Set(log.moves)], log.poses]);
+    ok('the character is cued for sweeps, locks, FEVER and the clear', ['FLAG_WINK', 'FEVER_DANCE', 'VICTORY_ENCORE'].every((m) => log.moves.includes(m)) && ['idle_a', 'strike_l', 'strike_r', 'flag_wink', 'fever', 'victory'].every((p) => log.poses.includes(p)) && log.moves.some((m) => m.startsWith('STRIKE_')), [[...new Set(log.moves)], log.poses]);
   })),
 
-  scenario('Phone 375×667', { width: 375, height: 667, scale: 2, mobile: true }, 7, async ({ page, ok, state, shot, press, cell, move, fits }) => {
+  scenario('Phone 375×667', { width: 375, height: 667, scale: 2, mobile: true }, 7, async ({ page, ok, state, shot, press, cell, move, fits, track, settle }) => {
     const one = async (label) => { await fits(label); const o = await page.run(screen, 0, 0); ok(`${label}: one screen`, o.scroll <= 0 && !o.out.length, o); };
-    await one('start'); ok('thumb row is at least 44 px high', await page.run(thumbs) >= 44, await page.run(thumbs));
+    await one('start'); await roomy(page, ok, 175, 245); ok('thumb row is at least 44 px high', await page.run(thumbs) >= 44, await page.run(thumbs));
     for (let n = 0; n < 9; n++) await move(await page.run(nextMove));
     ok('sound runs after the first touches', await page.run(() => __nbs.audio.ctx?.state) === 'running');
     await page.until(() => !__nbs.stage.title); await sleep(300); await one('midgame'); await shot('09_mobile_375_se.png');
@@ -198,7 +214,7 @@ await Promise.all([
     ok('slipping off cancels', await page.run((i) => !__nbs.game.flag[i] && !__nbs.stage.charge, mine) && (await state()).state === 'playing');
     await page.touch('touchStart', c.x, c.y); await sleep(30); ok('holding shows the ring', await page.run(() => !!__nbs.stage.charge)); await shot('x_ring.png'); await sleep(420); await page.touch('touchEnd'); ok('a full ring locks', await page.run((i) => !!__nbs.game.flag[i], mine));
     // 15×15 in the 1.5× view.
-    await press('.track:nth-child(3)'); await sleep(150); await one('15×15');
+    await track(3); await sleep(150); await one('15×15');
     ok('zoom is offered on 15×15', await page.run(() => !document.getElementById('zoom').hidden));
     const small = await page.run(() => __nbs.board.cell / __nbs.board.dpr);
     await press('#zoom'); await sleep(150); await one('zoomed');
@@ -215,11 +231,11 @@ await Promise.all([
     ok('no text selection, callout or scrolling on the board', await page.run(() => { const b = getComputedStyle(document.getElementById('board')); return b.touchAction === 'none' && b.userSelect === 'none' && getComputedStyle(document.body).userSelect === 'none'; }));
   }),
 
-  scenario('Phone 430×932 with a notch', { width: 430, height: 932, scale: 2, mobile: true }, 7, async ({ page, ok, shot, press, move, fits }) => {
+  scenario('Phone 430×932 with a notch', { width: 430, height: 932, scale: 2, mobile: true }, 7, async ({ page, ok, shot, press, move, fits, track, settle }) => {
     await page.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 59, topMax: 59, bottom: 34, bottomMax: 34 } }); await sleep(200);
     ok('insets reach the layout', await page.run(() => parseFloat(getComputedStyle(document.getElementById('app')).paddingTop) >= 59));
     for (const k of [1, 2, 3]) {
-      await press(`.track:nth-child(${k})`); await sleep(120); for (let n = 0; n < 5; n++) await move(await page.run(nextMove));
+      await track(k); await sleep(120); for (let n = 0; n < 5; n++) await move(await page.run(nextMove));
       await fits(`track ${k}`); const o = await page.run(screen, 59, 34); ok(`track ${k}: clear of the notch and home bar`, o.scroll <= 0 && !o.out.length, o);
       if (k === 1) { await sleep(500); await shot('x_mobile_430.png'); }
     }
@@ -228,7 +244,7 @@ await Promise.all([
 
 await Promise.all([
   // The performer on every stage size. Poses are read from the running character, not from what was asked for.
-  ...[['desktop', DESKTOP], ['390', { width: 390, height: 844, scale: 2, mobile: true }], ['375', { width: 375, height: 667, scale: 2, mobile: true }]].map(([id, size]) => scenario(`Character: ${id}`, size, 1, async ({ page, ok, shot, play }) => {
+  ...[['desktop', DESKTOP], ['390', { width: 390, height: 844, scale: 2, mobile: true }], ['375', { width: 375, height: 667, scale: 2, mobile: true }]].map(([id, size]) => scenario(`Character: ${id}`, size, 1, async ({ page, ok, shot, play, track, settle }) => {
     await play((s) => s.opened > 45, 25);
     const sides = await page.run(() => __log.sides);
     ok('real reveals strike left and right in turn', sides.length > 5 && sides.every((v, i) => v === i % 2), sides);
@@ -237,17 +253,24 @@ await Promise.all([
     const strike = (pose, state, detail) => page.run((p, n, d) => new Promise((done) => { const c = __nbs.character, t0 = performance.now(); c.trigger(n, t0, d ?? {}); const f = () => { const t = performance.now(); if (c.pose === p && t - c.poseAt > 60) done(true); else if (t - t0 > 2500) done(false); else requestAnimationFrame(f); }; f(); }), pose, state, detail);
     const spot = await page.run(() => { const r = document.getElementById('board').getBoundingClientRect(); return { to: { x: r.x + r.width * 0.4, y: r.y + r.height * 0.4 }, area: { x: r.x, y: r.y, w: r.width, h: r.height } }; });
     // Frame by frame over `ms`: the pose, how far the foot has slid, and where the pet and the body are.
-    const film = (ms) => page.run((span) => new Promise((done) => { const c = __nbs.character, list = [], t0 = performance.now(); const f = () => { const foot = c.bend(0); list.push({ pose: c.pose, foot: Math.max(Math.abs(foot.x), Math.abs(foot.y), Math.abs(c.up)), body: c.bend(0.8).x, x: c.pet.x, y: c.pet.y, rot: c.pet.rot }); if (performance.now() - t0 < span) requestAnimationFrame(f); else done(list); }; f(); }), ms);
+    const film = (ms) => page.run((span) => new Promise((done) => { const c = __nbs.character, list = [], t0 = performance.now(); const f = () => { const foot = c.bend(0); list.push({ pose: c.pose, foot: Math.max(Math.abs(foot.x), Math.abs(foot.y), Math.abs(c.up)), body: c.bend(0.5).x, head: c.bend(0.95).x, up: c.bend(0.95).y, x: c.pet.x, y: c.pet.y, rot: c.pet.rot }); if (performance.now() - t0 < span) requestAnimationFrame(f); else done(list); }; f(); }), ms);
     const span = (list, k) => Math.max(...list.map((f) => f[k])) - Math.min(...list.map((f) => f[k]));
-    await cue('IDLE_GROOVE'); await sleep(700);
-    const idle = await film(3200), steps = idle.filter((f, i) => i && f.pose !== idle[i - 1].pose).length;
-    ok('idle steps between two drawings on the beat', steps >= 5 && steps <= 9 && idle.every((f) => f.pose.startsWith('idle_')), steps);
-    ok('the foot never slides', idle.every((f) => f.foot === 0) && span(idle, 'body') > 1, span(idle, 'body'));
-    ok('the pet drifts on both axes by itself', span(idle, 'x') > 5 && span(idle, 'y') > 5, [span(idle, 'x'), span(idle, 'y')]);
+    // Hands off: she stands, breathes, and nothing else. This is the check against the old left-right hopping.
+    const still = async (label, ms, poses, size) => {
+      const f = await film(ms), at = { poses: [...new Set(f.map((v) => v.pose))], foot: span(f, 'foot'), body: span(f, 'body') / size, head: span(f, 'head') / size, up: span(f, 'up') / size };
+      ok(`${label}: one drawing, no hop, no sway`, f.length > 20 && at.poses.length === 1 && poses.includes(at.poses[0]) && f.every((v) => v.foot < 0.5) && at.body < 0.006 && at.head < 0.018 && at.up < 0.018, at);
+      return f;
+    };
+    const big = await page.run(() => __nbs.character.size);
+    await page.run(() => __nbs.character.look()); await cue('IDLE_GROOVE'); await sleep(2500);
+    const idle = await still('2.5 s without input', 2500, ['idle_a', 'idle_b'], big);
+    ok('she still breathes', span(idle, 'up') > 0.3, span(idle, 'up'));
+    const drift = await film(2600); ok('the pet floats up and down slowly', span(drift, 'y') > 4 && Math.max(...drift.map((f, i) => (i ? Math.abs(f.y - drift[i - 1].y) : 0))) < 4, [span(drift, 'x'), span(drift, 'y')]);
     const look = async (x) => { await page.run((n) => dispatchEvent(new PointerEvent('pointermove', { clientX: n, clientY: 300 })), x); await sleep(500); return page.run(() => __nbs.character.eyeX.x); };
     const left = await look(1), right = await look(size.width - 2);
     ok('head and chest turn to the pointer', right - left > 0.3, [left, right]);
-    for (const [pose, state, detail] of [['idle_a', 'IDLE_GROOVE'], ['idle_b', 'IDLE_GROOVE'], ['strike_l', 'STRIKE_LEFT'], ['strike_r', 'STRIKE_RIGHT'], ['flag_wink', 'FLAG_WINK', { to: spot.to }], ['fever', 'FEVER_SCAN_ULT', { area: spot.area }]]) {
+    await shot(`pose_${id}_idle_a.png`);
+    for (const [pose, state, detail] of [['strike_l', 'STRIKE_LEFT'], ['strike_r', 'STRIKE_RIGHT'], ['flag_wink', 'FLAG_WINK', { to: spot.to }], ['fever', 'FEVER_SCAN_ULT', { area: spot.area }]]) {
       ok(`pose ${pose}`, await strike(pose, state, detail)); await shot(`pose_${id}_${pose}.png`); await sleep(950);
     }
     const area = await page.run(() => { const c = __nbs.character, b = c.box; return { x: c.cx, size: c.size, box: b, pet: c.pet.home, w: innerWidth }; });
@@ -255,19 +278,77 @@ await Promise.all([
     ok('the FEVER circle stays on screen', await page.run(() => { const h = __nbs.character.pet.home; return h.body.x - h.body.rx - h.size / 2 >= 0 && h.body.rx > h.size; }));
     await cue('COMBO_SMASH', { power: 0.8, side: 1, to: spot.to });
     const smash = await film(600); ok('a combo kicks, then leaps, and the pet sprints', ['strike_r', 'fever'].every((p) => smash.some((f) => f.pose === p)) && span(smash, id === 'desktop' ? 'x' : 'y') > 60, [span(smash, 'x'), span(smash, 'y')]);
-    await cue('FEVER_DANCE'); const dance = await film(2600), orbit = await page.run(() => __nbs.character.pet.orbit);
-    ok('FEVER alternates jump and kick, the pet orbits', ['fever', 'strike_r'].every((p) => dance.some((f) => f.pose === p)) && orbit > 0.9 && span(dance, 'x') > 60, [orbit, span(dance, 'x')]);
+    await cue('FEVER_DANCE'); const dance = await film(1000); const orbit = await page.run(() => __nbs.character.pet.orbit); ok('the pet circles while FEVER is hot', orbit > 0.7, orbit);
+    ok('reaching FEVER leaps once', dance.some((f) => f.pose === 'fever') && dance.filter((f, i) => i && f.pose !== dance[i - 1].pose).length <= 2, dance.length);
+    await sleep(1500); await still('FEVER while thinking', 1500, ['idle_a', 'idle_b'], big);
+    const rest = await page.run(() => __nbs.character.pet.orbit); ok('the pet calms down with her', rest < 0.1, rest); await shot(`pose_${id}_idle_b.png`);
+    ok('the next move strikes again', await strike('strike_l', 'STRIKE_LEFT'));
     await cue('MISS_RECOIL'); const hurt = await film(500); await shot(`pose_${id}_miss.png`);
     ok('a miss knocks both over', hurt.at(-1).pose === 'miss' && Math.min(...hurt.map((f) => f.rot)) < -0.3, hurt.at(-1));
+    await sleep(2200); await still('after a miss', 1000, ['miss'], big);
     await cue('VICTORY_ENCORE'); await film(900); await shot(`pose_${id}_victory.png`); ok('pose victory', (await page.run(() => __nbs.character.pose)) === 'victory');
+    await sleep(2200); await still('after the clear', 1000, ['victory'], big);
   })),
 ]);
 
+await Promise.all([
+  // What a move sets off, read frame by frame from the running game.
+  ...[['desktop', DESKTOP], ['phone', { width: 390, height: 844, scale: 2, mobile: true }]].map(([id, size]) => scenario(`Liveliness: ${id}`, size, 7, async ({ page, ok, state, press, move, cell, track, settle }) => {
+    const watch = (ms) => page.run((span) => { globalThis.__seen = new Promise((done) => {
+      const { stage, board, character } = __nbs, bar = document.querySelector('.fever-bar'), score = document.getElementById('score'), t0 = performance.now(), v = { arcs: 0, to: null, orbs: 0, pushes: 0, punch: 0, ghost: 0, jolt: 0, rolls: new Set(), curtain: 0 };
+      const f = () => {
+        v.arcs = Math.max(v.arcs, stage.arcs.length); v.to ??= stage.arcs[0]?.to; v.orbs = Math.max(v.orbs, stage.orbs.length); v.pushes = Math.max(v.pushes, board.pushes.size); v.punch = Math.max(v.punch, Math.abs(character.punch.x));
+        if (performance.now() - character.hitAt < 180) v.ghost++; if (bar.style.scale) v.jolt++; v.rolls.add(score.textContent); if (document.getElementById('wipe').getAnimations().length) v.curtain = performance.now() - t0;
+        if (performance.now() - t0 < span) requestAnimationFrame(f); else done({ ...v, rolls: v.rolls.size });
+      }; f(); }); }, ms);
+    const seen = () => page.run(() => __seen), first = await page.run(nextMove), aim = await cell(first.i);
+    await watch(1500); await move(first); const v = await seen();
+    ok('a slime star flies to the tile that was hit', v.arcs > 0 && Math.hypot(v.to.x - aim.x, v.to.y - aim.y) < 1.5, [v.to, aim]);
+    ok('neighbours get pushed', v.pushes > 4, v.pushes); ok('beads fly and jolt the FEVER bar', v.orbs > 1 && v.jolt > 0, [v.orbs, v.jolt]);
+    ok('the strike bursts and trails', v.punch > 0.5 && v.ghost > 0, [v.punch, v.ghost]); ok('the score rolls up', v.rolls > 3, v.rolls);
+    await sleep(900); // everything comes to rest by itself
+    const rest = await page.run(() => ({ arcs: __nbs.stage.arcs.length, orbs: __nbs.stage.orbs.length, pushes: __nbs.board.pushes.size, punch: Math.abs(__nbs.character.punch.x), bar: document.querySelector('.fever-bar').style.scale, score: document.getElementById('score').textContent.replace(/\D/g, '') === String(__nbs.game.score), meter: Math.abs(parseFloat(document.getElementById('meter').style.transform.slice(7)) - __nbs.game.meter / 100) }));
+    ok('it all settles on the true numbers', !rest.arcs && !rest.orbs && !rest.pushes && rest.punch < 0.02 && !rest.bar && rest.score && rest.meter < 0.001, rest);
+    await watch(900); await track(2); const w = await seen(); ok('a curtain wipes between tracks and leaves', w.curtain > 0 && w.curtain < 800 && (await state()).id === 'cyber', w.curtain);
+    await page.run(() => document.getElementById('motion').click()); await sleep(80);
+    const calm = await page.run(nextMove); await watch(900); await move(calm); await sleep(200); await page.run(() => document.getElementById('retry').click()); const c = await seen();
+    ok('reduced motion: no stars, beads or curtain', !c.arcs && !c.orbs && !c.curtain && (await state()).state === 'ready', c);
+  })),
+
+  // The phone problem: silent switch, half-awake contexts and calls that take the output away.
+  scenario('Sound on a phone', { width: 390, height: 844, scale: 2, mobile: true }, 7, async ({ page, ok, press }) => {
+    await page.run(() => { Object.defineProperty(navigator, 'audioSession', { value: { type: 'auto' }, configurable: true }); const p = HTMLMediaElement.prototype, play = p.play; globalThis.__plays = []; p.play = function () { __plays.push([this.hasAttribute('playsinline'), this.src.slice(0, 14)]); return play.call(this); }; const a = __nbs.audio, chirp = a.chirp; globalThis.__chirps = 0; a.chirp = function () { __chirps++; return chirp.call(a); }; });
+    ok('nothing sounds before a gesture', await page.run(() => !__nbs.audio.awake));
+    await press('#mute');
+    ok('the sound button wakes the sound instead of muting it', await page.until(() => __nbs.audio.awake) && await page.run(() => !__nbs.audio.muted && __chirps === 1), await page.run(() => [__nbs.audio.muted, __chirps]));
+    ok('the page joins the playback session, past the silent switch', await page.run(() => navigator.audioSession.type === 'playback' && __plays.length > 0 && __plays.every(([inline, src]) => inline && src.startsWith('data:audio/wav'))), await page.run(() => __plays));
+    await page.until(() => __nbs.audio.sessionOpen);
+    ok('the hint is audible', await page.until(() => { const a = __nbs.audio; a.chirp(); a.analyser.getByteFrequencyData(a.freq); return a.freq.some((v) => v > 60); }));
+    for (const type of ['touchstart', 'touchend', 'pointerdown', 'click', 'keydown']) {
+      const back = await page.run(async (name) => { const a = __nbs.audio; await a.ctx.suspend(); await new Promise((r) => setTimeout(r, 60)); const asleep = !a.awake; document.body.dispatchEvent(name === 'keydown' ? new KeyboardEvent(name, { key: 'Shift', bubbles: true }) : new Event(name, { bubbles: true })); for (let n = 0; n < 60 && !a.awake; n++) await new Promise((r) => setTimeout(r, 25)); return { asleep, awake: a.awake }; }, type);
+      ok(`${type} brings the sound back`, back.asleep && back.awake, back);
+    }
+    await page.run(() => { __nbs.audio.pause(); }); await sleep(120); await page.run(() => { __nbs.audio.resume(); }); await sleep(60);
+    await page.tap(195, 180); ok('after a trip to the background a touch restores it', await page.until(() => __nbs.audio.awake));
+    await press('#mute'); ok('once it runs, the button mutes', await page.run(() => __nbs.audio.muted)); await press('#mute'); ok('and unmutes', await page.run(() => !__nbs.audio.muted));
+  }),
+
+  ...[[844, 390], [667, 375]].map(([width, height]) => scenario(`Phone on its side ${width}×${height}`, { width, height, scale: 2, mobile: true }, 7, async ({ page, ok, shot, track, move, fits }) => {
+    for (const k of [1, 3]) {
+      await track(k); for (let n = 0; n < 4; n++) await move(await page.run(nextMove)); await fits(`track ${k}`);
+      const o = await page.run(screen, 0, 0), s = await page.run(() => { const a = document.getElementById('slot').getBoundingClientRect(), b = document.getElementById('area').getBoundingClientRect(), d = __nbs.board; return { stage: [a.width, a.height], gap: b.left - a.right, area: [b.width, b.height], board: [d.cell * d.game.cols / d.dpr, d.cell * d.game.rows / d.dpr] }; });
+      ok(`track ${k}: one screen`, o.scroll <= 0 && !o.out.length, o); ok(`track ${k}: stage left, square board right`, s.gap >= 0 && Math.abs(s.board[0] - s.board[1]) < 2 && s.board[1] > height * 0.75 && s.stage[1] > height * 0.55, s);
+    }
+    await sleep(500); await shot(`x_landscape_${width}.png`);
+  })),
+  scenario('Phone 390×740 in Safari', { width: 390, height: 740, scale: 2, mobile: true }, 7, async ({ page, ok, fits }) => { await roomy(page, ok, 215, 245); await fits('start'); const o = await page.run(screen, 0, 0); ok('one screen', o.scroll <= 0 && !o.out.length, o); }),
+]);
+
 // Smoothness is measured alone, in the busiest act, with a phone's screen and a processor slowed four times.
-await scenario('Frame rate', { width: 390, height: 844, scale: 3, mobile: true }, 3, async ({ page, ok, state }) => {
+await scenario('Frame rate', { width: 390, height: 844, scale: 3, mobile: true }, 3, async ({ page, ok, state, track, settle }) => {
   await page.send('Emulation.setCPUThrottlingRate', { rate: 4 });
   for (let k = 0; k < 3; k++) {
-    await page.run((n) => document.querySelectorAll('.track')[n].click(), k);
+    await track(k + 1);
     for (let n = 0; n < 400 && await page.run(() => __nbs.game.progress) < 0.85; n++) await page.run((m) => __nbs.act(m.kind, m.i, false), await page.run(nextMove));
     await page.until(() => __nbs.stage.world.at > 2.9);
     const f = await page.run(() => new Promise((done) => { const all = []; let last = 0; const step = (t) => { if (last) all.push(t - last); last = t; if (all.length < 150) requestAnimationFrame(step); else { all.sort((a, b) => a - b); done({ median: +all[75].toFixed(1), p95: +all[142].toFixed(1) }); } }; requestAnimationFrame(step); }));

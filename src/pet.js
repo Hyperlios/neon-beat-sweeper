@@ -1,4 +1,5 @@
-// The sunglasses note that floats beside the performer. It has its own path, its own beat and its own moods.
+// The sunglasses note that floats beside the performer. It has its own path and its own moods: a slow float beside
+// her, circles while FEVER is being played, a sprint for a combo.
 import { INK, clamp, lerp, outCubic, surface } from './gfx.js';
 import { Spring } from './spring.js';
 
@@ -8,14 +9,14 @@ export class Pet {
   constructor(art) {
     this.art = art;
     this.x = this.y = 0; this.rot = 0; this.behind = false;
-    this.path = 0; this.orbit = 0; this.turn = 0; // way along the figure eight, share of the orbit, orbit angle
-    this.squash = new Spring(30, 0.28); this.nod = new Spring(16, 0.35);
+    this.path = 0; this.orbit = 0; this.turn = 0; this.shock = 0; // phase of the float, share of the orbit, orbit angle
+    this.squash = new Spring(30, 0.28);
     this.dash = null; this.upset = 0; this.trail = []; this.tints = {};
   }
 
-  /** x, y: middle of the figure eight. rx, ry: its reach. body: what it circles in FEVER. size: sprite edge. */
+  /** x, y: where it floats. rx, ry: how far. body: what it circles in FEVER. size: sprite edge. */
   layout(home) { this.home = home; this.trail.length = 0; }
-  reset() { this.dash = null; this.upset = 0; this.trail.length = 0; }
+  reset() { this.dash = null; this.upset = this.shock = 0; this.trail.length = 0; }
 
   /** A short sprint towards a point on the board and back. */
   sprint(t, to, far) {
@@ -24,20 +25,21 @@ export class Pet {
     this.squash.kick(4);
   }
   get dashing() { return Boolean(this.dash); }
-  beat(power) { this.squash.kick(3.2 * power); this.nod.kick(3.4 * power); }
 
-  step({ t, dt, act, mood, reduced }) {
+  step({ t, dt, mood, reduced }) {
     const h = this.home, calm = reduced ? 0.3 : 1;
-    this.squash.step(0, dt); this.nod.step(0, dt);
-    this.path += dt * (0.55 + act * 0.32) * (reduced ? 0.4 : 1);
+    this.squash.step(0, dt);
+    this.path += dt * 1.35 * (reduced ? 0.5 : 1); // up and down in 4.7 s
     this.turn += dt * (reduced ? 0.8 : 4.6);
     this.orbit += ((mood === 'fever' ? 1 : 0) - this.orbit) * Math.min(1, dt * 4.5);
+    if (mood === 'miss' && this.upset < 0.02) this.shock = 1;
+    this.shock = Math.max(0, this.shock - dt * 1.4);
     this.upset += ((mood === 'miss' ? 1 : 0) - this.upset) * Math.min(1, dt * 14);
-    const ax = h.x + Math.sin(this.path) * h.rx, ay = h.y + Math.sin(this.path * 2) * h.ry;
+    const ax = h.x + Math.sin(this.path / 2) * h.rx, ay = h.y + Math.sin(this.path) * h.ry;
     const bx = h.body.x + Math.cos(this.turn) * h.body.rx, by = h.body.y + Math.sin(this.turn) * h.body.ry;
     let x = lerp(ax, bx, this.orbit), y = lerp(ay, by, this.orbit);
     this.behind = this.orbit > 0.5 && Math.sin(this.turn) < 0;
-    let rot = Math.cos(this.path) * 0.12 * calm + this.nod.x * 0.9 + Math.cos(this.turn) * 0.22 * this.orbit * calm;
+    let rot = Math.cos(this.path / 2) * 0.06 * calm + Math.cos(this.turn) * 0.22 * this.orbit * calm;
     if (this.dash) {
       const p = (t - this.dash.t) / this.dash.life;
       if (p >= 1) this.dash = null;
@@ -47,8 +49,8 @@ export class Pet {
       }
     }
     if (this.upset > 0.02) {
-      const s = t / 1000, j = this.upset * h.size * 0.05 * calm;
-      x += Math.sin(s * 71) * j; y += Math.cos(s * 83) * j * 0.6; rot += this.upset * (-0.55 + Math.sin(s * 47) * 0.12 * calm);
+      const s = t / 1000, j = this.shock * h.size * 0.05 * calm;
+      x += Math.sin(s * 71) * j; y += Math.cos(s * 83) * j * 0.6; rot += this.upset * -0.55 + this.shock * Math.sin(s * 47) * 0.12 * calm;
     }
     this.x = x; this.y = y; this.rot = rot;
     this.trail.unshift({ x, y, rot, t });

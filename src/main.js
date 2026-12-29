@@ -5,6 +5,7 @@ import { Stage } from './stage.js';
 import { actAt } from './world.js';
 import { SlimeCharacter as Character } from './character_slime.js'; // the one line to change for a new character
 import { STRINGS } from './i18n.js';
+import { Spring } from './spring.js';
 
 const $ = (id) => document.getElementById(id);
 const app = $('app'), canvas = $('board'), area = $('area');
@@ -13,7 +14,7 @@ const KEY = 'neon-beat-sweeper';
 const RAINBOW = ['#FF8AC4', '#FFE66B', '#7CF7C4', '#7ED9FF', '#C4A2FF'];
 
 // Storage can be blocked inside an iframe, so the game never depends on it.
-const save = { best: {}, lang: /^zh/i.test(navigator.language) ? 'zh' : 'en', volume: 0.8, muted: false, calm: matchMedia('(prefers-reduced-motion: reduce)').matches, track: 0 };
+const save = { best: {}, lang: /^zh/i.test(navigator.language) ? 'zh' : 'en', volume: 1, muted: false, calm: matchMedia('(prefers-reduced-motion: reduce)').matches, track: 0 };
 try { Object.assign(save, JSON.parse(localStorage.getItem(KEY) || '{}')); } catch { /* private mode */ }
 const store = () => { try { localStorage.setItem(KEY, JSON.stringify(save)); } catch { /* private mode */ } };
 
@@ -31,6 +32,9 @@ let game, track, mode = 'sweep', touch = null, last = performance.now(), feverUn
 // The act on stage, the acts already announced this run, and the magnified view for small screens.
 let actNow = -1, seen = new Set(), zoom = 1, pan = { x: 0, y: 0 };
 const HOLD = 260, SLIP = 10, ZOOM = 1.5;
+// The two phone layouts; styles.css uses the same two queries. "side" is a phone held on its side.
+const phone = matchMedia('(max-width: 899px), (orientation: landscape) and (max-height: 519px)');
+const side = matchMedia('(orientation: landscape) and (max-width: 899px), (orientation: landscape) and (max-height: 519px)');
 const T = () => STRINGS[save.lang];
 const clock = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 const beatMs = () => 60000 / track.bpm;
@@ -55,9 +59,10 @@ function applyLanguage() {
     b.style.setProperty('--t', tr.colors[0]);
     b.setAttribute('aria-pressed', String(tr === track));
     b.innerHTML = `<span class="track-no">0${i + 1}</span><span class="track-name">${tr.name}</span><span class="track-info"><span class="bpm">${tr.bpm} BPM · </span>${t[tr.level]} ${tr.cols}×${tr.rows}</span>`;
-    b.onclick = () => { newGame(i); canvas.focus({ preventScroll: true }); };
+    b.onclick = () => { openDeck(false); change(i); };
     return b;
   }));
+  $('pick').setAttribute('aria-label', t.trackLabel);
   $('layers').replaceChildren(...t.layers.map((name, i) => {
     const s = document.createElement('span');
     s.className = 'layer'; s.textContent = name; s.style.setProperty('--mix', `${i * 25}%`);
@@ -92,18 +97,40 @@ function applySettings() {
   board.reduced = stage.reduced = save.calm;
   audio.setVolume(save.volume, save.muted);
 }
+// On a phone the three tracks wait behind one button in the top bar.
+function openDeck(open) {
+  $('deck').classList.toggle('open', open);
+  $('pick').setAttribute('aria-expanded', String(open));
+}
 function setMode(next) {
   mode = next;
   for (const b of $('modes').children) b.setAttribute('aria-pressed', String(b.dataset.mode === mode));
 }
 
 // ---- game flow ----------------------------------------------------------------------------------
+// A slanted neon curtain shuts over the screen, the game changes behind it, and it leaves on the other side.
+const COVER = 110, LEAVE = 150;
+let wiping = 0;
+function change(index = TRACKS.indexOf(track)) {
+  clearTimeout(wiping);
+  const go = () => { wiping = 0; newGame(index); canvas.focus({ preventScroll: true }); };
+  if (save.calm) { go(); return; }
+  const curtain = $('wipe');
+  for (const a of curtain.getAnimations()) a.cancel();
+  curtain.animate({ translate: ['-101% 0', '0 0'] }, { duration: COVER, easing: 'cubic-bezier(.3, 0, .6, 1)', fill: 'forwards' });
+  // The far side only opens after the new board has been drawn, however long that took.
+  wiping = setTimeout(() => { go(); requestAnimationFrame(() => requestAnimationFrame(() => {
+    if (wiping) return;
+    curtain.animate({ translate: ['0 0', '101% 0'] }, { duration: LEAVE, easing: 'cubic-bezier(.4, 0, .7, 1)' });
+    curtain.getAnimations()[0].cancel();
+  })); }, COVER);
+}
 function newGame(index = TRACKS.indexOf(track)) {
   const changed = track !== TRACKS[index];
   track = TRACKS[index];
   clearTimeout(resultTimer);
   game = new Game(track, params.has('qa') && params.has('seed') ? Number(params.get('seed')) : undefined);
-  shownScore = 0; feverUntil = shoutEnd = 0; second = -1; touch = null;
+  shownScore = 0; roll = null; filling = false; barSpring.set(0); feverUntil = shoutEnd = 0; second = -1; endTouch();
   $('result').hidden = $('broken').hidden = true;
   $('hint').classList.remove('gone');
   stage.clearEffects(); stage.world.reset(); character.reset(performance.now()); strikes = 0;
@@ -115,6 +142,8 @@ function newGame(index = TRACKS.indexOf(track)) {
     stage.setTrack(track);
     track.colors.forEach((c, i) => document.documentElement.style.setProperty(`--c${i + 1}`, c));
     for (const b of $('tracks').children) b.setAttribute('aria-pressed', String(b.dataset.track === track.id));
+    $('pickNo').textContent = `0${index + 1}`;
+    $('pickName').innerHTML = `${track.name.length > 12 ? track.name.split(' ')[0] : track.name}<i>${track.cols}×${track.rows}</i>`;
   }
   if (track.id === 'starlight') document.documentElement.style.setProperty('--c3', '#C9B3FF'); // lighter violet, for text contrast
   $('best').textContent = (save.best[track.id]?.score || 0).toLocaleString('en-US');
@@ -123,22 +152,29 @@ function newGame(index = TRACKS.indexOf(track)) {
 function layout() {
   if (!game) return;
   app.style.transform = '';
-  const wide = innerWidth > 860;
-  // On a phone FEVER SCAN sits in the thumb row; on a desktop it stays beside its meter.
-  const home = wide ? $('fever') : $('modes').parentElement;
-  if ($('scan').parentElement !== home) home.insertBefore($('scan'), wide ? null : $('retry'));
-  const canZoom = innerWidth < 520 && track.cols >= 15;
+  const small = phone.matches;
+  // A phone has one slim bar on top and one thumb row; everything else floats over the stage.
+  const seat = (el, parent, before = null) => { if (el.parentElement !== parent) parent.insertBefore(el, before); };
+  const thumb = $('modes').parentElement;
+  seat($('scan'), small ? thumb : $('fever'), small ? $('retry') : null);
+  seat($('layers'), small ? $('fever') : $('hud'), small ? null : $('zoom'));
+  seat($('mineStat'), small ? $('pick').parentElement : $('hud'), small ? $('lang').parentElement : $('layers'));
+  seat($('timeStat'), small ? $('pick').parentElement : $('hud'), small ? $('lang').parentElement : $('zoom'));
+  seat($('motion'), small ? $('deck') : $('lang').parentElement, small ? null : $('help'));
+  if (!small) openDeck(false);
+  const w = area.clientWidth, h = area.clientHeight;
+  const size = Math.floor(Math.max(200, Math.min(w, h * track.cols / track.rows)));
+  const canZoom = small && size / track.cols < 30;
   if (!canZoom) zoom = 1;
   $('zoom').hidden = !canZoom;
+  seat($('zoom'), small ? $('stage') : $('hud'));
   $('zoom').setAttribute('aria-pressed', String(zoom > 1));
   $('zoomText').textContent = zoom > 1 ? '1.5×' : '1×';
   area.classList.toggle('zoomed', zoom > 1);
-  const w = area.clientWidth, h = area.clientHeight;
-  const size = Math.floor(Math.max(200, Math.min(w, h * track.cols / track.rows)));
   document.documentElement.style.setProperty('--board-w', `${size}px`);
   board.layout(Math.floor(size * zoom));
   movePan(0, 0);
-  placeStage(wide);
+  placeStage();
 }
 function movePan(dx, dy) {
   if (zoom === 1) { canvas.style.transform = ''; return; }
@@ -153,10 +189,10 @@ function toggleZoom() {
   pan = { x: (canvas.offsetWidth - area.clientWidth) / 2, y: (canvas.offsetHeight - area.clientHeight) / 2 };
   movePan(0, 0);
 }
-function placeStage(wide = innerWidth > 860) {
-  const s = $('slot').getBoundingClientRect(), p = $('stage').getBoundingClientRect();
-  stage.titleAt = wide ? { x: p.x, y: s.y + 10 } : { x: p.x, y: s.bottom - 26 };
-  stage.layout({ w: innerWidth, h: innerHeight, slot: { x: s.x, y: s.y, w: s.width, h: s.height }, wide, edge: p.right });
+function placeStage() {
+  const s = $('slot').getBoundingClientRect(), p = $('stage').getBoundingClientRect(), small = phone.matches;
+  stage.titleAt = { x: p.x, y: s.y + (small ? 62 : 10) };
+  stage.layout({ w: innerWidth, h: innerHeight, slot: { x: s.x, y: s.y, w: s.width, h: s.height }, wide: !small || side.matches, hero: small && !side.matches, edge: p.right });
 }
 // Clearing the board carries the world from act to act; each new act is named once per run.
 // FEVER only gives a glimpse of the finale: a held charge must not skip the acts in between.
@@ -189,12 +225,12 @@ function scan() {
 }
 function handle(event, t) {
   board.play(event, t);
-  const { heart, slot } = stage, big = stage.wide ? Math.min(58, 26 + slot.h * 0.09) : Math.min(31, 16 + slot.h * 0.08);
-  // One headline at a time; a bigger moment is never covered by a smaller one.
+  const { heart, slot, hero } = stage, big = hero ? 25 : stage.wide ? Math.min(58, 26 + slot.h * 0.09) : Math.min(31, 16 + slot.h * 0.08);
+  // One headline at a time; a bigger moment is never covered by a smaller one. On phones it runs across her chest, below the face.
   const shout = (text, { weight = 1, ...options } = {}) => {
     if (t < shoutEnd && weight < shoutWeight) return;
     shoutWeight = weight; shoutEnd = t + (options.life || 820);
-    stage.callout(t, text, { key: 'shout', x: heart.x, y: slot.y + slot.h * 0.66, size: big, ...options });
+    stage.callout(t, text, { key: 'shout', x: heart.x, y: slot.y + slot.h * (hero ? 0.85 : 0.66), size: big, ...(hero && { rise: 8, tilt: -0.05 }), ...options });
   };
   if (event.type === 'open') {
     const n = event.cells.length;
@@ -215,7 +251,10 @@ function handle(event, t) {
       if (!event.scan) character.trigger('COMBO_SMASH', t, { power: Math.min(1, n / 24), side, to: board.centre(event.origin) });
       stage.burst(t, heart.x, heart.y, Math.min(34, 10 + n), 420, undefined, true);
       stage.ring(t, heart.x, heart.y, slot.h * 0.55, track.colors[1], 620, true); stage.ring(t + 90, heart.x, heart.y, slot.h * 0.7, track.colors[2], 620, true);
+      stage.rim(t, 0.35 + 0.4 * Math.min(1, n / 24));
+      if (!event.win) feedFever(t, event.cells);
     } else if (!event.scan) character.trigger(side ? 'STRIKE_RIGHT' : 'STRIKE_LEFT', t);
+    if (!event.scan) stage.arc(t, board.centre(event.origin), Math.min(1, n / 24));
     if (event.feverStart) {
       audio.riser(); character.trigger('FEVER_DANCE', t);
       feverUntil = t + beatMs() * 16;
@@ -266,9 +305,22 @@ function fillResult() {
   }));
   $('pure').hidden = !r.pure;
 }
+const barSpring = new Spring(38, 0.17);
+let roll = null, filling = false; // score run-up; beads on their way to the FEVER bar
+function showMeter() { $('meter').style.transform = `scaleX(${game.meter / 100})`; }
+/** Beads fly from the opened tiles into the FEVER bar, which only fills and shakes when they hit it. */
+function feedFever(t, cells) {
+  const r = $('fever').firstElementChild.getBoundingClientRect(), many = Math.min(7, 2 + Math.floor(cells.length / 4));
+  const from = Array.from({ length: many }, (_, i) => board.centre(cells[Math.floor((i + 0.5) * cells.length / many)].i));
+  filling = stage.feed(t, from, { x: r.x + r.width * Math.max(0.06, Math.min(0.96, game.meter / 100)), y: r.y + r.height / 2 }, (i) => {
+    if (!i) { filling = false; showMeter(); }
+    barSpring.kick(i ? 13 : 34);
+  });
+}
+function restart(el, name) { el.classList.remove(name); void el.offsetWidth; el.classList.add(name); }
 function refresh() {
   $('mines').textContent = game.minesLeft;
-  $('meter').style.transform = `scaleX(${game.meter / 100})`;
+  if (!filling) showMeter();
   $('fever').firstElementChild.setAttribute('aria-valuenow', Math.round(game.meter));
   $('fever').classList.toggle('on', game.fever);
   $('feverText').textContent = game.fever ? 'FEVER MODE!!  ×2' : 'FEVER';
@@ -276,8 +328,17 @@ function refresh() {
   $('scan').classList.toggle('ready', !$('scan').disabled);
   const c = $('combo'), text = `×${game.combo}`;
   if ($('comboValue').textContent !== text) {
-    $('comboValue').textContent = game.combo ? text : $('comboValue').textContent;
-    c.classList.remove('pop'); void c.offsetWidth; c.classList.add('pop');
+    if (game.combo) {
+      $('comboValue').textContent = text;
+      c.style.setProperty('--tilt', `${((Math.random() - 0.5) * 16).toFixed(1)}deg`);
+      restart(c, 'pop');
+      if ([10, 25, 50].includes(game.combo)) {
+        restart(c, 'blaze');
+        const r = c.getBoundingClientRect(), t = performance.now();
+        track.colors.forEach((color, i) => stage.ring(t + i * 70, r.x + r.width / 2, r.y + r.height / 2, 70 + i * 26, color, 520));
+        stage.rim(t, 0.8);
+      }
+    }
   }
   c.classList.toggle('on', game.combo > 1);
 }
@@ -308,11 +369,14 @@ canvas.addEventListener('pointerdown', (e) => {
   // Holding a closed tile fills a ring around the finger; when it is full the star is locked.
   if (i < 0 || !game.live || game.open[i]) return;
   stage.setCharge({ t: performance.now(), x: e.clientX, y: e.clientY, life: HOLD });
-  touch.timer = setTimeout(() => {
-    if (touch?.i !== i) return;
-    touch.done = true; board.press = -1;
+  // On a busy phone the timer can run while the finger's release is still waiting its turn, so the release
+  // gets one more turn to go first: a quick tap must never become a lock.
+  const held = touch;
+  held.timer = setTimeout(() => { held.timer = setTimeout(() => {
+    if (touch !== held) return;
+    held.done = true; board.press = -1;
     act('lock', i, onBeat); if (navigator.userActivation?.hasBeenActive) navigator.vibrate?.(18);
-  }, HOLD);
+  }); }, HOLD);
 });
 function endTouch() {
   clearTimeout(touch?.timer);
@@ -341,13 +405,18 @@ canvas.addEventListener('pointercancel', endTouch);
 canvas.addEventListener('pointerleave', () => { board.hover = board.press = -1; });
 // Browsers only let sound start inside a real gesture, and they disagree on which event counts (iOS wants
 // the touch itself), so every one of them asks; unlock() does nothing once the sound is running.
-for (const type of ['touchstart', 'touchend', 'pointerdown', 'pointerup', 'keydown']) addEventListener(type, () => audio.unlock(), { capture: true, passive: true });
+let asleep = true; // was there no sound when this gesture began?
+for (const type of ['touchstart', 'touchend', 'pointerdown', 'pointerup', 'click', 'keydown']) addEventListener(type, () => {
+  if (type === 'pointerdown' || type === 'keydown') asleep = !audio.awake;
+  audio.unlock();
+}, { capture: true, passive: true });
 addEventListener('contextmenu', (e) => e.preventDefault());
 
 addEventListener('keydown', (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey || $('rules').open) return;
   const key = e.key.toLowerCase();
-  if (key === 'r') { newGame(); canvas.focus({ preventScroll: true }); return; }
+  if (key === 'escape' && $('deck').classList.contains('open')) { openDeck(false); $('pick').focus(); return; }
+  if (key === 'r') { change(); return; }
   if (!$('result').hidden) { if (key === 'escape') $('result').hidden = true; return; }
   if (key === 'f') return scan();
   const free = document.activeElement === canvas || document.activeElement === document.body;
@@ -370,11 +439,18 @@ addEventListener('keydown', (e) => {
 $('modes').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) setMode(b.dataset.mode); });
 $('scan').onclick = scan;
 $('zoom').onclick = toggleZoom;
-$('retry').onclick = $('brokenRetry').onclick = $('again').onclick = () => { newGame(); canvas.focus({ preventScroll: true }); };
-$('next').onclick = () => { newGame((TRACKS.indexOf(track) + 1) % TRACKS.length); canvas.focus({ preventScroll: true }); };
+$('retry').onclick = $('brokenRetry').onclick = $('again').onclick = () => change();
+$('next').onclick = () => change((TRACKS.indexOf(track) + 1) % TRACKS.length);
 $('review').onclick = () => { $('result').hidden = true; canvas.focus({ preventScroll: true }); };
+$('pick').onclick = () => openDeck(!$('deck').classList.contains('open'));
+addEventListener('pointerdown', (e) => { if (!e.target.closest?.('#deck, #pick')) openDeck(false); }, { capture: true });
 $('lang').onclick = () => { save.lang = save.lang === 'zh' ? 'en' : 'zh'; store(); applyLanguage(); };
-$('mute').onclick = () => { if (save.volume === 0) { save.volume = 0.8; save.muted = false; } else save.muted = !save.muted; store(); applySettings(); };
+// Pressed while nothing sounds yet, the button turns the sound on, whatever it showed: a first tap must not mute.
+$('mute').onclick = () => {
+  if (save.volume === 0) { save.volume = 1; save.muted = false; } else save.muted = !asleep && !save.muted;
+  asleep = false; store(); applySettings();
+  if (!save.muted) audio.chirp();
+};
 $('volume').oninput = (e) => { save.volume = e.target.value / 100; save.muted = false; store(); applySettings(); };
 $('motion').onclick = () => { save.calm = !save.calm; store(); applySettings(); };
 $('help').onclick = () => $('rules').showModal();
@@ -406,10 +482,18 @@ function frame(now) {
   board.draw(now, ph, { fever: show, onBeat: live && isOnBeat(ph) });
   const o = stage.shakeOffset(now);
   app.style.transform = o ? `translate(${o.x.toFixed(1)}px,${o.y.toFixed(1)}px)` : '';
+  if (roll?.to !== game.score && shownScore !== game.score) { roll = { from: shownScore, to: game.score, t: now }; restart($('score'), 'lit'); }
   if (shownScore !== game.score) {
-    shownScore = Math.abs(game.score - shownScore) < 2 ? game.score : Math.round(shownScore + (game.score - shownScore) * Math.min(1, dt * 14));
+    const k = save.calm ? 1 : Math.min(1, Math.max(0, (now - roll.t) / 240));
+    shownScore = Math.round(roll.from + (roll.to - roll.from) * (1 - (1 - k) ** 3));
     $('score').textContent = shownScore.toLocaleString('en-US');
   } else if (!game.score && $('score').textContent !== '0') $('score').textContent = '0';
+  if (barSpring.x || barSpring.v) {
+    const x = barSpring.step(0, dt), bar = $('fever').firstElementChild;
+    if (Math.abs(x) < 0.004 && Math.abs(barSpring.v) < 0.2) barSpring.set(0);
+    bar.style.scale = barSpring.x ? `${(1 + x * 0.025).toFixed(4)} ${(1 - x * 0.24).toFixed(4)}` : '';
+    bar.style.translate = barSpring.x ? `${(x * 7).toFixed(2)}px 0` : '';
+  }
   if (Math.floor(game.elapsed) !== second) { second = Math.floor(game.elapsed); $('time').textContent = clock(second); }
   if (game.fever || pulseOn) { pulseOn = game.fever; $('scan').style.setProperty('--pulse', game.fever ? Math.exp(-ph * 4).toFixed(2) : 0); }
 }

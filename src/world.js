@@ -107,6 +107,14 @@ export class World {
       if (r > 0.6) { g.moveTo(x + r, y); g.arc(x, y, r, 0, TAU); }
     }
     g.fill(); this.dots = dots;
+    // Diagonal bands of dots that drift through the sky. The sheet repeats every `lap` pixels.
+    const lap = Math.ceil(clamp(w * 0.55, 260, 620) / step) * step, wave = surface((w + lap) * dpr, horizon * dpr), q = wave.getContext('2d');
+    q.scale(dpr, dpr); q.fillStyle = '#FFFFFF'; q.beginPath();
+    for (let row = 0, y = 0; y < horizon; y += step / 2, row++) for (let x = (row % 2) * step / 2; x < w + lap; x += step) {
+      const r = step * 0.36 * clamp(Math.sin((x + y * 0.62) / lap * TAU) * 1.3 - 0.3) * clamp((1 - y / horizon) * 2.4);
+      if (r > 0.5) { q.moveTo(x + r, y); q.arc(x, y, r, 0, TAU); }
+    }
+    q.fill(); this.drift = { sheet: wave, lap };
 
     // City blocks. Windows switch on floor by floor, in a different order for every building.
     this.blocks = [[], []]; this.windows = [];
@@ -182,7 +190,10 @@ export class World {
     const soil = g.createLinearGradient(0, horizon, 0, h);
     soil.addColorStop(0, ground[0]); soil.addColorStop(0.7, ground[1]); soil.addColorStop(1, ground[1]);
     g.fillStyle = soil; g.fillRect(0, horizon, w, h - horizon);
-    g.globalAlpha = 0.1; g.drawImage(this.dots, 0, 0, w, h); g.globalAlpha = 1;
+    g.globalAlpha = 0.1; g.drawImage(this.dots, 0, 0, w, h);
+    g.globalAlpha = 0.07 + (this.reduced ? 0 : 0.07 * pulse);
+    g.drawImage(this.drift.sheet, this.reduced ? 0 : -(t * 0.016 % this.drift.lap), 0, w + this.drift.lap, horizon);
+    g.globalAlpha = 1;
 
     const f = { t, beat, pulse, spectrum, far: lerpLook(this.look.far, at), near: lerpLook(this.look.near, at),
       // Presence of each act's own layer. Layers overlap while the acts cross-fade.
@@ -231,7 +242,7 @@ export class World {
         else if (b.roof === 4) { g.moveTo(b.x + b.w * 0.9, b.y + 1); g.arc(b.x + b.w * 0.5, b.y + 1, b.w * 0.4, 0, Math.PI, true); }
       }
       g.fill();
-      g.globalAlpha = near ? 0.95 : 0.7;
+      g.globalAlpha = (near ? 0.8 : 0.52) + (this.reduced ? 0.1 : (near ? 0.2 : 0.26) * f.pulse); // the windows breathe with the kick drum
       g.drawImage(this.sheets[near], 0, horizon - u, this.sheets[near].width / dpr, this.sheets[near].height / dpr);
       g.globalAlpha = 1;
       // A passing light wave rolls along the rooftops as a line of neon.
@@ -303,13 +314,13 @@ export class World {
       const kick = this.waveAt(x, y), s = Math.max(9, u * (0.034 + hash(i + 40) * 0.032)) * (1 + kick * 0.3), squeeze = 1 + Math.sin(f.beat * Math.PI + i) * 0.08 * (this.reduced ? 0.3 : 1);
       const color = [c1, c2, c3, '#7DFFE0'][i % 4];
       g.save(); g.translate(x, y - kick * u * 0.05); g.rotate(Math.sin(f.beat * 0.5 + i) * 0.12);
-      g.strokeStyle = color; g.lineWidth = Math.max(1.5, s * 0.13); g.lineCap = 'round'; g.globalAlpha = 0.8 * rise;
+      g.strokeStyle = color; g.lineWidth = Math.max(1.5, s * 0.13); g.lineCap = 'round'; const light = this.reduced ? 1 : 0.8 + 0.2 * f.pulse; g.globalAlpha = 0.8 * rise * light;
       for (let n = -2; n <= 2; n++) {
         g.beginPath();
         for (let q = 0; q <= 6; q++) g.lineTo(n * s * 0.36 + Math.sin(q * 0.9 - f.beat * 1.6 + n) * s * 0.13 * q / 3, s * 0.1 + q * s * (n % 2 ? 0.27 : 0.36));
         g.stroke();
       }
-      g.globalAlpha = rise; g.scale(squeeze, 2 - squeeze); g.fillStyle = color;
+      g.globalAlpha = rise * light; g.scale(squeeze, 2 - squeeze); g.fillStyle = color;
       g.beginPath(); g.arc(0, 0, s, Math.PI, 0); for (let n = 0; n < 4; n++) g.arc(s * 0.75 - n * s * 0.5, 0, s * 0.25, 0, Math.PI); g.fill();
       g.fillStyle = 'rgba(255,255,255,.75)'; g.beginPath(); g.ellipse(-s * 0.4, -s * 0.5, s * 0.2, s * 0.12, -0.7, 0, TAU); g.fill();
       g.globalAlpha = rise * (0.25 + f.pulse * 0.25 + kick * 0.5); g.fillStyle = '#FFFFFF'; g.beginPath(); g.arc(0, -s * 0.05, s * 0.55, Math.PI, 0); g.fill();
@@ -365,12 +376,12 @@ export class World {
         this.born[n] ??= f.t;
         const k = outCubic(clamp((f.t - this.born[n]) / 480)), hot = 1 - clamp((f.t - this.born[n]) / 900);
         const [x1, y1] = p[a], [x2, y2] = p[b], glow = Math.max(hot, this.waveAt(x1, y1));
-        g.globalAlpha = fade * (0.7 + glow * 0.3); g.strokeStyle = glow > 0.3 ? '#FFFFFF' : this.colors[n % 2 ? 0 : 2]; g.lineWidth = 1.6 + glow * 2.4;
+        g.globalAlpha = fade * (this.reduced ? 0.7 : 0.5 + 0.3 * f.pulse) + fade * glow * 0.2; g.strokeStyle = glow > 0.3 ? '#FFFFFF' : this.colors[n % 2 ? 0 : 2]; g.lineWidth = 1.6 + glow * 2.4;
         g.beginPath(); g.moveTo(x1, y1); g.lineTo(lerp(x1, x2, k), lerp(y1, y2, k)); g.stroke();
         used.add(a); if (k > 0.9) used.add(b);
         n++;
       }
-      g.globalAlpha = fade; g.fillStyle = '#FFF8DC';
+      g.globalAlpha = fade * (this.reduced ? 1 : 0.75 + 0.25 * f.pulse); g.fillStyle = '#FFF8DC';
       for (const i of used) { star(g, p[i][0], p[i][1], Math.max(4.5, s * 0.075) * (1 + f.pulse * 0.2 + this.waveAt(...p[i]) * 0.6), 0.36, 4); g.fill(); }
     }
     g.globalAlpha = 1;

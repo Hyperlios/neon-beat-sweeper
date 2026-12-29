@@ -1,5 +1,5 @@
 // Stage: composes the world and the character on the back canvas, and board-spanning effects on the fx canvas.
-import { rgba, star } from './board.js';
+import { rgba, star, FLIGHT } from './board.js';
 import { TAU, RAINBOW, INK, clamp, lerp, outCubic, outBack, mix, surface } from './gfx.js';
 import { World } from './world.js';
 
@@ -15,6 +15,7 @@ export class Stage {
     this.parts = []; this.rings = []; this.calls = []; this.flash = null; this.cracks = null;
     this.charge = null; // long-press ring under the finger
     this.title = null; this.titleAt = { x: 24, y: 24 };
+    this.arcs = []; this.orbs = []; this.aura = null;
     this.dirty = false;
   }
 
@@ -27,7 +28,8 @@ export class Stage {
   }
 
   /** slot: character area, edge: where the calm board side starts. All CSS pixels relative to the viewport. */
-  layout({ w, h, slot, wide, edge }) {
+  layout({ w, h, slot, wide, hero = false, edge }) {
+    this.hero = hero; // phones: a big half-figure cropped by the stage
     this.w = w; this.h = h; this.slot = slot; this.wide = wide; this.edge = edge;
     this.dpr = Math.min(2, globalThis.devicePixelRatio || 1);
     for (const c of [this.back, this.fx]) {
@@ -35,7 +37,7 @@ export class Stage {
       c.style.width = `${w}px`; c.style.height = `${h}px`;
     }
     this.dirty = true;
-    this.character.layout({ ...slot, floor: this.floor() });
+    this.character.layout({ ...slot, floor: this.floor(), hero });
     this.world.layout({ w, h, dpr: this.dpr, top: wide ? 0 : slot.y - 4, horizon: slot.y + slot.h * 0.77, cx: slot.x + slot.w / 2, cy: slot.y + slot.h * 0.48, size: slot.h });
   }
 
@@ -43,7 +45,7 @@ export class Stage {
   slab(g, grow = 0) {
     const { w, h, slot, edge } = this;
     if (this.wide) {
-      const lean = h * 0.11;
+      const lean = h < 520 ? 6 : h * 0.11;
       g.moveTo(-40, -10); g.lineTo(edge + lean + grow, -10); g.lineTo(edge - lean + grow, h + 10); g.lineTo(-40, h + 10);
     } else {
       const lean = 13, top = slot.y - 4 - grow, bottom = slot.y + slot.h + 4 + grow;
@@ -65,6 +67,91 @@ export class Stage {
   get heart() { const s = this.slot; return { x: s.x + s.w / 2, y: s.y + s.h * 0.48 }; }
 
   // `back` puts the effect behind the performer, so a cheer from the chest never hides the face.
+  /** A slime star thrown by the performer; it hits the tile FLIGHT ms later. */
+  arc(t, to, power = 0) {
+    if (this.reduced) return;
+    // Several quick moves in one frame would stack identical stars.
+    this.arcs = this.arcs.slice(-3); this.arcs.push({ t, to, power, from: null, side: this.arcs.length % 2 ? -1 : 1 });
+  }
+
+  /** Energy beads from opened tiles to the FEVER bar. land(i, total) runs as each one arrives. False: nothing will fly. */
+  feed(t, from, to, land) {
+    if (this.reduced || !from.length) return false;
+    from.forEach((p, i) => this.orbs.push({ t: t + 60 + i * 34, life: 360, from: p, to, land: () => land(i, from.length), color: this.colors[i % 3], bend: (i % 2 ? 1 : -1) * (30 + i * 9) }));
+    return true;
+  }
+
+  /** A soft neon rim around the whole screen. */
+  rim(t, power) { this.aura = { t, power: this.reduced ? power * 0.4 : power }; }
+
+  drawRim(g, t) {
+    const p = (t - this.aura.t) / 620, { w, h, colors: [c1, c2] } = this;
+    if (p >= 1) { this.aura = null; return; }
+    const deep = clamp(Math.min(w, h) * 0.13, 34, 110);
+    g.globalAlpha = Math.sin(Math.min(1, p * 5) * Math.PI / 2) * (1 - p) ** 1.5 * this.aura.power;
+    for (const [x0, y0, x1, y1, color] of [[0, 0, deep, 0, c1], [w, 0, w - deep, 0, c2], [0, 0, 0, deep, c1], [0, h, 0, h - deep, c2]]) {
+      const fill = g.createLinearGradient(x0, y0, x1, y1);
+      fill.addColorStop(0, rgba(color, 0.75)); fill.addColorStop(0.4, rgba(color, 0.24)); fill.addColorStop(1, rgba(color, 0));
+      g.fillStyle = fill;
+      if (x0 !== x1) g.fillRect(Math.min(x0, x1), 0, deep, h); else g.fillRect(0, Math.min(y0, y1), w, deep);
+    }
+    g.globalAlpha = 1;
+  }
+
+  drawArcs(g, t) {
+    const TAIL = 110;
+    this.arcs = this.arcs.filter((a) => t - a.t < FLIGHT + TAIL);
+    for (const a of this.arcs) {
+      // Taken now, not when it was thrown: by this frame the performer is in the striking pose.
+      if (!a.from) { const h = this.character.hand(); a.from = { x: h.x, y: h.y }; }
+      const { from, to } = a, span = Math.hypot(to.x - from.x, to.y - from.y);
+      const mid = { x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 - (this.wide ? 0.24 : -0.02) * span }, side = this.wide ? 0 : a.side * span * 0.22;
+      const at = (k) => ({ x: (1 - k) ** 2 * from.x + 2 * k * (1 - k) * (mid.x + side) + k * k * to.x, y: (1 - k) ** 2 * from.y + 2 * k * (1 - k) * mid.y + k * k * to.y });
+      const head = clamp((t - a.t) / FLIGHT), tail = clamp((t - a.t - TAIL) / FLIGHT), size = (this.wide ? 13 : 9) * (1 + a.power * 0.5);
+      if (head > tail) for (const [color, fat, alpha] of [['#FF4FC3', 1.5, 0.35], ['#35F3FF', 0.95, 0.85], ['#FFFFFF', 0.4, 1]]) {
+        const left = [], right = [], steps = 14;
+        for (let i = 0; i <= steps; i++) {
+          const k = tail + (head - tail) * i / steps, p = at(k), q = at(Math.min(1, k + 0.02)), o = at(Math.max(0, k - 0.02));
+          const len = Math.hypot(q.x - o.x, q.y - o.y) || 1, r = size * fat * 0.62 * (i / steps) ** 0.8;
+          const nx = -(q.y - o.y) / len * r, ny = (q.x - o.x) / len * r;
+          left.push([p.x + nx, p.y + ny]); right.unshift([p.x - nx, p.y - ny]);
+        }
+        g.globalAlpha = alpha; g.fillStyle = color; g.beginPath();
+        for (const [x, y] of [...left, ...right]) g.lineTo(x, y);
+        g.fill();
+      }
+      g.globalAlpha = 1;
+      if (head < 1) {
+        const p = at(head);
+        g.save(); g.translate(p.x, p.y); g.rotate(head * 5); g.lineJoin = 'round';
+        star(g, 0, 0, size * 1.5, 0.52); g.strokeStyle = INK; g.lineWidth = 5; g.stroke(); g.fillStyle = '#FFF36B'; g.fill();
+        star(g, 0, 0, size * 0.75, 0.52); g.fillStyle = '#FFFFFF'; g.fill(); g.restore();
+      } else if (!a.hit) {
+        a.hit = true;
+        this.ring(t, to.x, to.y, 30 + a.power * 26, '#35F3FF', 300); this.burst(t, to.x, to.y, 7, 190, ['#FF4FC3', '#35F3FF', '#FFF36B', '#FFFFFF']);
+      }
+    }
+  }
+
+  drawOrbs(g, t) {
+    const landed = [];
+    this.orbs = this.orbs.filter((o) => t - o.t < o.life || !landed.push(o));
+    for (const o of this.orbs) {
+      const k = clamp((t - o.t) / o.life);
+      if (t < o.t) continue;
+      const { from, to } = o, len = Math.hypot(to.x - from.x, to.y - from.y) || 1;
+      const at = (q) => { const e = q * q * (1.7 - 0.7 * q), b = Math.sin(e * Math.PI) * o.bend; return { x: lerp(from.x, to.x, e) - (to.y - from.y) / len * b, y: lerp(from.y, to.y, e) + (to.x - from.x) / len * b }; };
+      const r = (this.wide ? 7 : 5) * Math.min(1, 0.4 + k * 5);
+      for (let i = 4; i > 0; i--) { const p = at(Math.max(0, k - i * 0.035)); g.globalAlpha = 0.42 - i * 0.08; g.fillStyle = o.color; g.beginPath(); g.arc(p.x, p.y, r * (1.25 - i * 0.18), 0, TAU); g.fill(); }
+      const p = at(k);
+      g.globalAlpha = 1; g.fillStyle = INK; g.beginPath(); g.arc(p.x, p.y, r + 2, 0, TAU); g.fill();
+      g.fillStyle = o.color; g.beginPath(); g.arc(p.x, p.y, r, 0, TAU); g.fill();
+      g.fillStyle = '#FFFFFF'; g.beginPath(); g.arc(p.x - r * 0.2, p.y - r * 0.25, r * 0.5, 0, TAU); g.fill();
+    }
+    g.globalAlpha = 1;
+    for (const o of landed) { this.burst(t, o.to.x, o.to.y, 3, 130, [o.color, '#FFFFFF']); o.land(); }
+  }
+
   ring(t, x, y, size, color, life = 620, back = false) { this.rings.push({ t, x, y, size, color, life, back }); }
   burst(t, x, y, count, power, colors = [...this.colors, '#FFFFFF'], back = false) {
     if (this.reduced) count = Math.ceil(count / 4);
@@ -147,7 +234,7 @@ export class Stage {
       return Array.from({ length: 5 }, () => { a += (Math.random() - 0.5) * 0.9; const d = 26 + Math.random() * 44; px += Math.cos(a) * d; py += Math.sin(a) * d; return [px, py]; });
     }) };
   }
-  clearEffects() { this.parts.length = this.rings.length = this.calls.length = 0; this.flash = this.cracks = this.charge = this.title = null; }
+  clearEffects() { this.parts.length = this.rings.length = this.calls.length = 0; this.arcs.length = this.orbs.length = 0; this.flash = this.cracks = this.charge = this.title = this.aura = null; }
 
   // ---- frame ----------------------------------------------------------------------------------
   /** beat: running beat count, energy 0..1: how much music is playing. */
@@ -163,15 +250,23 @@ export class Stage {
     for (const [grow, color] of [[wide ? 9 : 4, INK], [wide ? 5 : 2.5, c2]]) {
       g.strokeStyle = color; g.lineWidth = grow; g.beginPath(); this.slab(g, wide ? 4 : 1); g.stroke();
     }
-    this.drawDisc(g, slot.x + slot.w / 2, this.floor(), pulse, beat);
+    g.save();
+    if (this.hero) { g.beginPath(); this.slab(g); g.clip(); }
+    else this.drawDisc(g, slot.x + slot.w / 2, this.floor(), pulse, beat);
     const frame = { t, dt, beat, phase, pulse, fever: this.fever, energy, act: this.world.at };
     this.rings = this.rings.filter((r) => t - r.t < r.life); this.parts = this.parts.filter((p) => t - p.t < p.life);
     this.drawRings(g, t, true); this.drawParts(g, t, true);
     this.character.draw(g, frame);
+    if (this.hero) { // she fades out behind the FEVER bar instead of being cut by it
+      const end = slot.y + slot.h, shade = g.createLinearGradient(0, end - 46, 0, end - 14);
+      shade.addColorStop(0, rgba(INK, 0)); shade.addColorStop(1, rgba(INK, 0.92));
+      g.fillStyle = shade; g.fillRect(slot.x - 60, end - 46, slot.w + 120, 140);
+    }
+    g.restore();
     this.drawFx(t, frame);
   }
 
-  floor() { return this.slot.y + this.slot.h * 0.9; }
+  floor() { return this.slot.y + this.slot.h * (this.hero ? 1.32 : 0.9); }
 
   // Star-shaped light platform seen at a low angle.
   drawDisc(g, cx, y, pulse, beat) {
@@ -228,16 +323,19 @@ export class Stage {
   drawFx(t, frame) {
     const g = this.f, { w, h, dpr } = this;
     const front = (e) => !e.back;
-    const busy = this.parts.some(front) || this.rings.some(front) || this.calls.length || this.flash || this.cracks || this.title || this.charge || this.character.reaching;
+    const busy = this.parts.some(front) || this.rings.some(front) || this.calls.length || this.flash || this.cracks || this.title || this.charge || this.arcs.length || this.orbs.length || this.aura || this.character.reaching;
     if (!busy && !this.dirty) return;
     g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, this.fx.width, this.fx.height);
     this.dirty = Boolean(busy);
     if (!busy) return;
     g.scale(dpr, dpr);
 
+    if (this.aura) this.drawRim(g, t);
     this.drawRings(g, t, false);
     if (this.cracks) this.drawCracks(g, t);
-    if (this.character.reaching) this.character.drawFront(g, frame);
+    if (this.character.reaching && !this.hero) this.character.drawFront(g, frame);
+    if (this.arcs.length) this.drawArcs(g, t);
+    if (this.orbs.length) this.drawOrbs(g, t);
 
     this.drawParts(g, t, false);
     if (this.flash) {

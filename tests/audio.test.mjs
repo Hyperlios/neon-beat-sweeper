@@ -52,13 +52,29 @@ const measure = async (id, wantWav) => {
   const [act] = await Promise.all([n.ctx.startRendering(), at(n.ctx, bar * 0.7, () => { land = n.a.transition(); })]);
   const next = { land, off: Math.abs((land - n.a.startAt) / bar - Math.round((land - n.a.startAt) / bar)), bars: (land - bar * 0.7) / bar, all: level(act, 0, bar * 4), early: await band(act, land - bar * 0.9, land - bar * 0.6, 'highpass', 3000), late: await band(act, land - bar * 0.3, land - 0.03, 'highpass', 3000), crash: await band(act, land, land + 0.3, 'highpass', 5000), tail: await band(act, land + bar * 1.2, land + bar * 1.5, 'highpass', 5000) };
   // 6. Phone unlock: resume and one silent frame, both inside the gesture.
-  const calls = [];
+  const calls = [], gain = [], session = { type: 'auto' };
+  let played = 0;
+  Object.defineProperty(navigator, 'audioSession', { value: session, configurable: true });
+  HTMLMediaElement.prototype.play = function () { played++; return played > 1 ? Promise.resolve() : Promise.reject(new Error('touchstart does not count')); };
   n.a.ctx = { state: 'interrupted', sampleRate: RATE, destination: {}, resume: () => { calls.push('resume'); return Promise.resolve(); }, createBuffer: (c, length) => { calls.push(`frames ${length}`); return {}; }, createBufferSource: () => ({ connect() {}, start() { calls.push('start'); } }) };
+  n.a.out = { gain: { cancelScheduledValues() {}, setValueAtTime: (v) => gain.push(v) } };
   n.a.unlock();
+  const el = n.a.silence, wake = { calls: calls.join(), session: session.type, src: el.src.slice(0, 22), inline: el.hasAttribute('playsinline'), gain: gain.join() };
+  const length = await new Promise((done) => { const probe = new Audio(el.src); probe.onloadedmetadata = () => done(probe.duration); probe.onerror = () => done(-1); });
+  await Promise.resolve();
+  n.a.unlock(); await Promise.resolve(); await Promise.resolve();
+  const open = n.a.sessionOpen, tries = played;
+  n.a.ctx.state = 'running'; n.a.stale = false; calls.length = 0; n.a.unlock();
+  const idle = calls.length + played - tries;
+  n.a.resume(); n.a.unlock(); // back from the background with a context that only claims to run
+  const phone = { wake, length, open, tries, idle, back: calls.join() };
+  // 7. Loudness of the "sound is on" chirp and of the default volume.
+  const c = rig(0.7); c.a.chirp();
+  const chirp = level(await c.ctx.startRendering(), 0, 0.5), normal = new AudioEngine().volume;
 
   let wav = null;
   if (wantWav) { let s = ''; for (const b of [mix, stop, clear, act]) { const l = b.getChannelData(0), r = b.getChannelData(1), o = new Int16Array(l.length * 2); for (let i = 0; i < l.length; i++) { o[i * 2] = Math.max(-1, Math.min(1, l[i])) * 32767; o[i * 2 + 1] = Math.max(-1, Math.min(1, r[i])) * 32767; } const u = new Uint8Array(o.buffer); for (let i = 0; i < u.length; i += 32768) s += String.fromCharCode(...u.subarray(i, i + 32768)); } wav = btoa(s); }
-  return { parts, miss, win, next, calls, kicks: kicks.length, drift, wav };
+  return { parts, miss, win, next, phone, chirp, normal, kicks: kicks.length, drift, wav };
 };
 
 let passed = 0; const failures = [];
@@ -82,7 +98,12 @@ await Promise.all(['candy', 'cyber', 'starlight'].map(async (id) => {
     ok('fanfare is audible and fades', r.win.all.rms > -24 && r.win.tail < r.win.all.rms - 15, r.win);
     ok('act change lands on a bar line within two bars', r.next.off < 1e-6 && r.next.bars > 0.35 && r.next.bars < 2, r.next);
     ok('act change climbs, crashes and clears', r.next.late > r.next.early + 6 && r.next.crash > -45 && r.next.tail < r.next.crash - 12, r.next);
-    ok('unlock resumes and plays one silent frame in the gesture', r.calls.join() === 'resume,frames 1,start', r.calls);
+    const { wake } = r.phone;
+    ok('unlock resumes and plays one silent frame in the gesture', wake.calls === 'resume,frames 1,start' && wake.gain === '1', wake);
+    ok('iOS session is switched to playback', wake.session === 'playback' && wake.inline && wake.src === 'data:audio/wav;base64,' && r.phone.length === 0.25, r.phone);
+    ok('a refused silent clip is tried again by the next gesture, then left alone', r.phone.open && r.phone.tries === 2 && r.phone.idle === 0, r.phone);
+    ok('back from the background the next touch wakes the sound', r.phone.back === 'resume,frames 1,start', r.phone);
+    ok('the mute button chirp is clear, not clipped, at full default volume', r.normal === 1 && r.chirp.peak > -16 && !r.chirp.over, [r.normal, r.chirp]);
     ok('no drift in six minutes', r.kicks > 700 && r.drift < 0.001, [r.kicks, r.drift]);
     ok('no page errors', !page.problems.length, page.problems);
     console.log(`${id.padEnd(9)} rms ${p.map((x) => x.rms).join(' ')} | peak ${p.map((x) => x.peak).join(' ')} | miss ${r.miss.all.peak} | win ${r.win.all.peak}/${r.win.all.rms} dBFS | drift ${r.drift.toExponential(1)} ms`);

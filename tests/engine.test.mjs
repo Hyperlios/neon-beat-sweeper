@@ -222,11 +222,12 @@ test('spring: settles on its target, overshoots when soft, survives a frozen tab
   assert.ok(top > 1.1 && peak < 1.02 && Math.abs(soft.x - 1) < 0.01); soft.kick(50); soft.step(0, 9); assert.ok(Number.isFinite(soft.x) && Math.abs(soft.x) < 10);
   return `overshoot ${Math.round(top * 100 - 100)}%`;
 });
-test('performer: steps between both idle drawings on every beat, foot nailed down', () => {
-  const { run } = performer(), swaps = []; let last, drift = 0, sway = 0;
-  run(6000, (c, t) => { if (last && c.pose !== last) swaps.push(t % 500); last = c.pose; const f = c.bend(0), h = c.bend(0.95); drift = Math.max(drift, Math.abs(f.x), Math.abs(f.y), c.up); sway = Math.max(sway, Math.abs(h.x)); }, 1);
-  assert.equal(swaps.length, 11); assert.ok(swaps.every((d) => d < 17), `${swaps}`); assert.equal(drift, 0); assert.ok(sway > 8);
-  return `11 swaps in 12 beats, head sways ${Math.round(sway)} px, foot 0 px`;
+test('performer: hands off, she stands and breathes: one drawing, no hop, foot nailed down', () => {
+  const { run } = performer(), poses = new Set(), xs = [], ys = [], body = []; let drift = 0; run(2500);
+  run(6000, (c) => { poses.add(c.pose); const f = c.bend(0), h = c.bend(0.95); drift = Math.max(drift, Math.abs(f.x), Math.abs(f.y), Math.abs(c.up)); xs.push(h.x / c.size); ys.push(h.y / c.size); body.push(c.bend(0.5).x / c.size); }, 1);
+  const span = (l) => Math.max(...l) - Math.min(...l);
+  assert.deepEqual([...poses], ['idle_a']); assert.equal(drift, 0); assert.ok(span(body) < 0.003 && span(xs) < 0.018 && span(ys) < 0.018 && span(ys) > 0.004, [span(body), span(xs), span(ys)].join());
+  return `ears drift ${(span(xs) * 100).toFixed(1)}%, breath ${(span(ys) * 100).toFixed(1)}% of her height`;
 });
 test('performer: strikes last 260–340 ms, a big combo leaps, a scan winds up first', () => {
   const { c, run, now } = performer();
@@ -237,9 +238,9 @@ test('performer: strikes last 260–340 ms, a big combo leaps, a scan winds up f
   assert.deepEqual(poses('COMBO_SMASH', { power: 0.1, side: 0, to: { x: 900, y: 200 } }).map((s) => s[0]), ['strike_l']);
   assert.deepEqual(poses('FEVER_SCAN_ULT', { area: { x: 600, y: 80, w: 600, h: 600 } }).map((s) => s[0]), ['strike_l', 'fever']);
 });
-test('performer: FEVER alternates jump and kick, miss and victory hold', () => {
-  const { c, run, now } = performer(), during = (state) => { c.trigger(state, now()); const seen = new Set(); run(2200, () => seen.add(c.pose), 3); return [...seen].sort().join(); };
-  assert.equal(during('FEVER_DANCE'), 'fever,strike_r'); assert.equal(during('MISS_RECOIL'), 'miss'); assert.equal(during('VICTORY_ENCORE'), 'victory');
+test('performer: FEVER leaps, then calms down while the player thinks; miss and victory hold', () => {
+  const { c, run, now } = performer(), during = (state) => { c.trigger(state, now()); const seen = []; run(2600, () => { if (seen.at(-1) !== c.pose) seen.push(c.pose); }, 3); return seen.join(); };
+  assert.equal(during('FEVER_DANCE'), 'fever,idle_a'); assert.equal(during('MISS_RECOIL'), 'miss'); assert.equal(during('VICTORY_ENCORE'), 'victory');
 });
 test('performer: head follows the pointer, ears trail the body, and it lets go again', () => {
   const at = (x, reduced) => { const { c, run } = performer(reduced); const now = performance.now; performance.now = () => 1000; c.look(x, 300); performance.now = now; run(900); return c; };
@@ -251,11 +252,11 @@ test('performer: head follows the pointer, ears trail the body, and it lets go a
 });
 test('performer: nothing covers the face, and the orbiting pet passes in front at the feet', () => {
   const { c, run, now } = performer(); c.trigger('FEVER_DANCE', now()); c.splash(now(), 30, 1); assert.ok(c.goo.filter((p) => p.life === 1300).every((p) => p.back)); run(900);
-  let top = Infinity; run(4000, () => { if (!c.pet.behind) top = Math.min(top, c.pet.y); }); assert.ok(c.box.floor - top < c.size * 0.3, (c.box.floor - top) / c.size);
+  let top = Infinity; run(4000, () => { c.acted = now(); if (!c.pet.behind) top = Math.min(top, c.pet.y); }); assert.ok(c.box.floor - top < c.size * 0.3, (c.box.floor - top) / c.size);
 });
 test('pet: figure eight on its own, sprints on a combo, orbits in FEVER, shakes on a miss', () => {
-  const walk = (state, ms = 9000, act = 1, reduced) => { const { c, run, now } = performer(reduced), xs = [], ys = [], rot = []; if (state) c.trigger(state, now(), { power: 0.8, to: { x: 1100, y: 200 } }); let behind = 0; run(ms, () => { xs.push(c.pet.x); ys.push(c.pet.y); rot.push(c.pet.rot); behind += c.pet.behind; }, act); const span = (l) => Math.max(...l) - Math.min(...l), flips = (l) => l.slice(2).filter((v, i) => (v - l[i + 1]) * (l[i + 1] - l[i]) < 0).length; return { w: span(xs), h: span(ys), fx: flips(xs), fy: flips(ys), behind, tilt: Math.min(...rot.slice(30)) }; };
-  const idle = walk(), calm = walk(null, 9000, 1, true), combo = walk('COMBO_SMASH', 900), fever = walk('FEVER_DANCE', 3000), miss = walk('MISS_RECOIL', 1200);
+  const walk = (state, ms = 9000, act = 1, reduced = false, busy = false) => { const { c, run, now } = performer(reduced), xs = [], ys = [], rot = []; if (state) c.trigger(state, now(), { power: 0.8, to: { x: 1100, y: 200 } }); let behind = 0; run(ms, () => { xs.push(c.pet.x); ys.push(c.pet.y); rot.push(c.pet.rot); behind += c.pet.behind; if (busy) c.acted = now(); }, act); const span = (l) => Math.max(...l) - Math.min(...l), flips = (l) => l.slice(2).filter((v, i) => (v - l[i + 1]) * (l[i + 1] - l[i]) < 0).length; return { w: span(xs), h: span(ys), fx: flips(xs), fy: flips(ys), behind, tilt: Math.min(...rot.slice(30)) }; };
+  const idle = walk(), calm = walk(null, 9000, 1, true), combo = walk('COMBO_SMASH', 900), fever = walk('FEVER_DANCE', 3000, 1, false, true), miss = walk('MISS_RECOIL', 1200);
   assert.ok(idle.fy > idle.fx && idle.w > 40 && idle.h > 40 && !idle.behind, JSON.stringify(idle)); assert.ok(calm.w < idle.w + 1 && calm.fx <= idle.fx);
   assert.ok(combo.w > 200, JSON.stringify(combo)); assert.ok(fever.w > 250 && fever.behind > 40, JSON.stringify(fever)); assert.ok(miss.tilt < -0.4 && miss.fx > 10, JSON.stringify(miss));
   return `eight ${Math.round(idle.w)}×${Math.round(idle.h)}, sprint ${Math.round(combo.w)}, orbit ${Math.round(fever.w)} px`;

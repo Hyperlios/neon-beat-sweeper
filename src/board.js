@@ -5,6 +5,12 @@ const FONT = '"NBS Kanit", "Arial Black", sans-serif';
 const TAU = Math.PI * 2;
 const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
 const outBack = (t) => 1 + 2.4 * (t - 1) ** 3 + 1.4 * (t - 1) ** 2;
+/** 0.55 → 1.12 → 1: a number jumping out of its tile. */
+const popOut = (t) => 0.55 + 0.45 * (1 + 4.13 * (t - 1) ** 3 + 3.13 * (t - 1) ** 2);
+/** 1.6 → 0.86 → 1: the lock star slamming down. */
+const slam = (t) => (t < 0.42 ? 1.6 - 0.74 * (t / 0.42) ** 1.6 : 1 - 0.14 * (1 - (t - 0.42) / 0.58) ** 2);
+const POP = 280, SLAM = 300, PUSH = 160;
+export const FLIGHT = 140; // ms the performer's star needs to reach the tile
 
 export function rgba(hex, a) {
   const n = parseInt(hex.slice(1), 16);
@@ -36,6 +42,8 @@ export class BoardView {
     this.lockAt = new Map();
     this.mineAt = new Map();
     this.hintAt = new Map();
+    this.pushes = new Map(); // closed tiles being shoved aside by an opening next to them
+    this.over = { i: -1, t: 0, from: -1 };
     this.ripples = [];
     this.scan = null;
     this.hover = this.press = -1;
@@ -174,8 +182,10 @@ export class BoardView {
   play(event, t) {
     const cols = this.game.cols;
     if (event.cells && event.type === 'open') {
-      for (const { i, d } of event.cells) this.openAt.set(i, t + Math.min(d * 26, 420));
-      this.ripples.push({ i: event.origin, t, reach: Math.max(1.6, ...event.cells.map((c) => c.d + 1.4)), big: event.cells.length >= 6 });
+      for (const { i, d } of event.cells) { this.openAt.set(i, t + Math.min(d * 18, 420)); this.pushes.delete(i); }
+      this.shove(event.cells.map(({ i, d }) => ({ i, at: t + Math.min(d * 18, 420) })), event.cells.length >= 6 ? 3 : 2.4);
+      // The performer's star sets the wave off when it lands; a scan has no star.
+      this.ripples.push({ i: event.origin, t: event.scan || this.reduced ? t : t + FLIGHT, reach: Math.max(1.6, ...event.cells.map((c) => c.d + 1.4)), big: event.cells.length >= 6 });
     } else if (event.type === 'lock' || event.type === 'scan') this.lockAt.set(event.i, t + (event.type === 'scan' ? 420 : 0));
     else if (event.type === 'hint') for (const i of event.cells) this.hintAt.set(i, t);
     else if (event.type === 'miss') {
@@ -195,7 +205,8 @@ export class BoardView {
     const { g, game, cell: s, pad } = this;
     if (!game) return;
     const W = this.canvas.width, H = this.canvas.height, [c1, c2, c3] = this.colors;
-    const pulse = Math.exp(-phase * 4), soft = this.reduced ? 0.3 : 1;
+    const pulse = Math.exp(-phase * 4), soft = this.reduced ? 0.3 : 1, dpr = this.dpr, over = this.over;
+    if (over.i !== this.hover) this.over = Object.assign(over, { from: over.i, i: this.hover, t });
     g.clearRect(0, 0, W, H);
     g.fillStyle = '#070316';
     g.beginPath(); g.roundRect(0, 0, W, H, pad * 1.6); g.fill();
@@ -215,28 +226,35 @@ export class BoardView {
 
     const ended = game.state === 'lost' || game.state === 'won';
     for (let i = 0; i < game.size; i++) {
-      const cx = i % game.cols, cy = Math.floor(i / game.cols), x = pad + cx * s, y = pad + cy * s;
+      const cx = i % game.cols, cy = Math.floor(i / game.cols);
+      let x = pad + cx * s, y = pad + cy * s;
       const opened = game.open[i], at = this.openAt.get(i) ?? 0, age = t - at;
       const showOpen = opened && age >= 0;
       if (showOpen) {
         g.drawImage(this.well, x, y);
-        const k = this.reduced ? 1 : clamp(age / 260);
+        const k = this.reduced ? 1 : clamp(age / POP), jump = k < 1 ? popOut(k) : 1;
         if (k < 1) {
           g.globalAlpha = (1 - k) * 0.6; g.fillStyle = c3;
-          const q = s * 0.06; g.beginPath(); g.roundRect(x + q, y + q, s - q * 2, s - q * 2, s * 0.12); g.fill();
+          const q = s * (0.5 - 0.44 * Math.min(jump, 1.1)); g.beginPath(); g.roundRect(x + q, y + q, s - q * 2, s - q * 2, s * 0.12); g.fill();
           g.globalAlpha = 1;
         }
         const n = game.number[i];
-        if (n) this.put(this.numbers[n], x, y, k < 1 ? 0.55 + 0.45 * outBack(k) : 1);
+        if (n) this.put(this.numbers[n], x, y, jump);
         if (i === this.cursor || (i === this.hover && n && !ended)) this.put(this.hoverRing, x, y, 1, i === this.cursor ? 0.9 : 0.28);
         continue;
       }
-      const down = i === this.press && !game.flag[i] ? 0.92 : 1;
+      const shove = this.pushes.get(i);
+      if (shove) {
+        const k = (t - shove.t) / PUSH;
+        if (k >= 1) this.pushes.delete(i);
+        else if (k > 0) { const far = Math.sin(k * TAU) * (1 - k) * shove.far * dpr; x += shove.x * far; y += shove.y * far; }
+      }
+      const down = i === this.press && !game.flag[i] ? 0.92 : this.lift(i, t);
       this.put(this.faces[(cx + cy) % 2], x, y, down);
       const wave = 0.5 + 0.5 * Math.sin((cx + cy) * 0.55 - phase * TAU);
       g.globalAlpha = 0.2 + soft * (0.24 * pulse + 0.12 * wave) + (fever ? 0.16 : 0);
-      g.drawImage(this.glow, x, y);
-      g.globalAlpha = 1;
+      this.put(this.glow, x, y, down, g.globalAlpha);
+      if (i === over.i && !this.reduced && !ended && t - over.t < 340) this.gloss(x, y, (t - over.t) / 340);
       const hint = t - (this.hintAt.get(i) ?? -1e9);
       if (hint < 320) this.put(this.hintRing, x, y, 1, 1 - hint / 320);
 
@@ -245,8 +263,8 @@ export class BoardView {
       if (game.flag[i]) {
         const a = t - (this.lockAt.get(i) ?? -1e9);
         if (a >= 0) {
-          const k = this.reduced ? 1 : clamp(a / 240);
-          this.put(this.lockSprite, x, y, k < 1 ? 1.75 - 0.75 * outBack(k) : 1 + (this.reduced ? 0 : 0.045 * pulse), wrong ? 0.45 : clamp(k * 3));
+          const k = this.reduced ? 1 : clamp(a / SLAM);
+          this.put(this.lockSprite, x, y, k < 1 ? slam(k) : 1 + (this.reduced ? 0 : 0.045 * pulse), wrong ? 0.45 : clamp(k * 3));
           if (a < 380 && !this.reduced) this.sparkle(x + s / 2, y + s / 2, a / 380, c2);
         }
         if (wrong && mineAge >= 0) g.drawImage(this.wrongSprite, x, y);
@@ -256,7 +274,20 @@ export class BoardView {
         const jitter = this.reduced ? 0 : (Math.sin(t / 47 + i) > 0.86 ? s * 0.05 : 0);
         this.put(this.mineSprite, x + jitter, y, 0.4 + 0.6 * outBack(k) + (this.reduced ? 0 : 0.05 * pulse), k);
       }
-      if ((i === this.hover && !ended) || i === this.cursor) this.put(this.hoverRing, x, y, 1, 1);
+      if ((i === this.hover && !ended) || i === this.cursor) this.put(this.hoverRing, x, y, down, 1);
+    }
+    // Two star rings leave a fresh lock at the moment it hits the tile.
+    if (!this.reduced) for (const [i, at] of this.lockAt) {
+      const a = t - at - SLAM * 0.42;
+      if (a < 0 || a > 460 || !game.flag[i]) continue;
+      const x = pad + (i % game.cols + 0.5) * s, y = pad + (Math.floor(i / game.cols) + 0.5) * s;
+      for (let n = 0; n < 2; n++) {
+        const k = (a - n * 80) / 380;
+        if (k <= 0 || k >= 1) continue;
+        g.globalAlpha = (1 - k) ** 1.4; g.strokeStyle = n ? c3 : c2; g.lineWidth = Math.max(1.5, s * 0.07 * (1 - k)); g.lineJoin = 'round';
+        star(g, x, y, s * (0.42 + (1 - (1 - k) ** 2) * (n ? 0.5 : 0.75)), 0.55); g.stroke();
+      }
+      g.globalAlpha = 1;
     }
 
     this.drawRipples(t);
@@ -271,6 +302,43 @@ export class BoardView {
     g.globalAlpha = alpha;
     g.drawImage(img, x + (s - w) / 2, y + (s - w) / 2, w, w);
     g.globalAlpha = 1;
+  }
+
+  /** Scale of a closed tile: it rises to 1.04 under the mouse and settles again when the mouse leaves. */
+  lift(i, t) {
+    const { over } = this, k = clamp((t - over.t) / 180);
+    if (this.reduced || this.game.state === 'lost' || this.game.state === 'won') return 1;
+    return i === over.i ? 1 + 0.04 * outBack(k) : i === over.from ? 1.04 - 0.04 * outBack(k) : 1;
+  }
+
+  /** A diagonal light sweeping once over the tile under the mouse. */
+  gloss(x, y, k) {
+    const { g, cell: s } = this, q = s * 0.07, at = x + s * (-0.7 + k * 2.1), w = s * 0.26;
+    g.save();
+    g.beginPath(); g.roundRect(x + q, y + q, s - q * 2, s - q * 2, s * 0.16); g.clip();
+    g.globalAlpha = 0.42 * Math.sin(k * Math.PI); g.fillStyle = '#FFFFFF';
+    g.beginPath(); g.moveTo(at, y + s); g.lineTo(at + s * 0.4, y); g.lineTo(at + s * 0.4 + w, y); g.lineTo(at + w, y + s); g.fill();
+    g.restore();
+  }
+
+  /** Closed tiles up to two steps from the given ones get a small shove away from them. */
+  shove(cells, far) {
+    if (this.reduced) return;
+    const { cols, rows, open } = this.game, found = new Map();
+    for (const { i, at } of cells) {
+      const cx = i % cols, cy = Math.floor(i / cols);
+      for (let y = Math.max(0, cy - 2); y <= Math.min(rows - 1, cy + 2); y++) for (let x = Math.max(0, cx - 2); x <= Math.min(cols - 1, cx + 2); x++) {
+        const to = y * cols + x, dx = x - cx, dy = y - cy, d = Math.hypot(dx, dy);
+        if (!d || d > 2.3 || open[to]) continue;
+        const p = found.get(to) || { x: 0, y: 0, t: Infinity, d: 9 };
+        p.x += dx / d ** 3; p.y += dy / d ** 3; p.t = Math.min(p.t, at + d * 8); p.d = Math.min(p.d, d);
+        found.set(to, p);
+      }
+    }
+    for (const [i, p] of found) {
+      const len = Math.hypot(p.x, p.y) || 1;
+      this.pushes.set(i, { t: p.t, x: p.x / len, y: p.y / len, far: far * (p.d < 1.6 ? 1 : 0.7) });
+    }
   }
 
   sparkle(x, y, k, color) {
@@ -288,6 +356,7 @@ export class BoardView {
     g.beginPath(); g.rect(pad, pad, this.canvas.width - pad * 2, this.canvas.height - pad * 2); g.clip();
     g.globalCompositeOperation = 'lighter';
     for (const r of this.ripples) {
+      if (t < r.t) continue;
       const k = (t - r.t) / 700, e = 1 - (1 - k) ** 2.2;
       const x = pad + (r.i % cols + 0.5) * s, y = pad + (Math.floor(r.i / cols) + 0.5) * s;
       const rings = r.big ? 3 : 1;

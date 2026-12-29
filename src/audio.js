@@ -76,8 +76,10 @@ export class AudioEngine {
   constructor() {
     this.ctx = null;
     this.track = null;
-    this.volume = 0.8;
+    this.volume = 1;
     this.muted = false;
+    this.stale = false; // set when the system took the output away; the next gesture then wakes it, whatever `state` says
+    this.sessionOpen = false;
     this.playing = false;
     this.step = 0;
     this.startAt = 0;
@@ -88,25 +90,60 @@ export class AudioEngine {
     this.idleFrom = now();
   }
 
-  /** Must be called from a user gesture. Safe to call repeatedly. */
+  get awake() { return this.ctx?.state === 'running' && !this.stale; }
+
+  /** Must be called straight from a user gesture, with nothing awaited before it. Safe to call on every one. */
   unlock() {
-    if (this.ctx) { if (this.ctx.state !== 'running') this.wake(); return true; }
-    const Ctx = globalThis.AudioContext || globalThis.webkitAudioContext;
-    if (!Ctx) return false;
-    try { this.build(new Ctx({ latencyHint: 'interactive' })); } catch { return false; }
+    this.openSession();
+    if (this.awake) return true;
+    if (!this.ctx) {
+      const Ctx = globalThis.AudioContext || globalThis.webkitAudioContext;
+      if (!Ctx) return false;
+      try { this.build(new Ctx({ latencyHint: 'interactive' })); } catch { return false; }
+    }
     this.wake();
     return true;
   }
-  /** Must run inside the gesture itself: resume, plus one silent frame, which is what opens the output on iOS. */
+
+  /**
+   * iOS files WebAudio under "ambient", which the ring/silent switch mutes. Two things move the page to "playback":
+   * the Audio Session API (iOS 16.4 and later), and a media element that plays from a gesture (older iOS, WeChat).
+   * iOS accepts touchend and click for that but not touchstart, so each gesture tries again until one is accepted.
+   */
+  openSession() {
+    const session = globalThis.navigator?.audioSession;
+    if (session && session.type !== 'playback') try { session.type = 'playback'; } catch { /* read-only in some webviews */ }
+    if (this.sessionOpen || !globalThis.Audio) return;
+    if (!this.silence) {
+      const el = this.silence = new Audio(SILENT_WAV);
+      el.setAttribute('playsinline', ''); el.setAttribute('webkit-playsinline', ''); el.setAttribute('x-webkit-airplay', 'deny');
+      el.preload = 'auto';
+      // Without the session API the category lasts only as long as the element plays, so there it keeps looping.
+      el.loop = !session && /iP(hone|ad|od)|Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1;
+    }
+    try { this.silence.play()?.then?.(() => { this.sessionOpen = true; }, () => {}); } catch { /* the next gesture tries again */ }
+  }
+
+  /** Must run inside the gesture itself: resume, plus one silent frame, which is what starts WebKit's render thread. */
   wake() {
+    this.stale = false;
     this.ctx.resume?.()?.catch?.(() => {});
     const s = this.ctx.createBufferSource();
     s.buffer = this.ctx.createBuffer(1, 1, this.ctx.sampleRate);
     s.connect(this.ctx.destination); s.start(0);
+    this.restore();
+  }
+  /** A phone call, Siri or an app switch can leave the output gain halfway through a ramp: put it back. */
+  restore() {
+    const p = this.out?.gain;
+    if (!p) return;
+    p.cancelScheduledValues(0);
+    p.setValueAtTime(this.muted ? 0 : this.volume, this.ctx.currentTime);
   }
 
   build(ctx) {
     this.ctx = ctx;
+    ctx.onstatechange = () => { if (ctx.state === 'running') this.restore(); else this.stale = true; };
     const g = (v, to) => { const n = ctx.createGain(); n.gain.value = v; if (to) n.connect(to); return n; };
     this.out = g(this.muted ? 0 : this.volume, ctx.destination);
     this.analyser = ctx.createAnalyser();
@@ -118,7 +155,7 @@ export class AudioEngine {
     limiter.attack.value = 0.002; limiter.release.value = 0.14;
     limiter.connect(this.out);
     limiter.connect(this.analyser); // tapped before volume, so the visuals keep moving while muted
-    this.master = g(0.62, limiter);
+    this.master = g(0.86, limiter);
     // The music passes through a delay line and a low-pass, both only used for the record-stop on a miss.
     this.brakeFilter = ctx.createBiquadFilter();
     this.brakeFilter.type = 'lowpass'; this.brakeFilter.frequency.value = 20000; this.brakeFilter.Q.value = 0.4;
@@ -375,6 +412,15 @@ export class AudioEngine {
     this.chime(t, pool[up + 2], onBeat ? 0.3 : 0.24);
     if (onBeat) this.chime(t + 0.03, pool[up + 4], 0.13);
   }
+  /** Two clear rising notes: "yes, the sound is on". */
+  chirp() {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime + 0.03;
+    for (const [i, f] of [1046.5, 1568].entries()) {
+      this.osc('triangle', f, t + i * 0.09, 0.3, this.env(t + i * 0.09, 0.5, 0.002, 0.22, this.sfx));
+      this.osc('sine', f * 2, t + i * 0.09, 0.2, this.env(t + i * 0.09, 0.16, 0.002, 0.12, this.sfx));
+    }
+  }
   lock(on = true) {
     if (!this.ctx) return;
     const t = this.ctx.currentTime + 0.003;
@@ -494,8 +540,25 @@ export class AudioEngine {
   }
   freshSound() { this.analyser.getByteFrequencyData(this.freq); return this.freq.some((v) => v > 90); }
 
-  pause() { if (this.ctx?.state === 'running') this.ctx.suspend().catch(() => {}); }
-  resume() { if (this.ctx?.state === 'suspended') this.ctx.resume().catch(() => {}); }
+  /** The page went to the background. */
+  pause() {
+    this.silence?.pause();
+    this.sessionOpen = false;
+    if (this.ctx?.state === 'running') this.ctx.suspend().catch(() => {});
+  }
+  /** The page is back. Desktop browsers resume here; iOS may refuse, or claim to run and stay silent, so the next touch wakes it too. */
+  resume() {
+    if (!this.ctx) return;
+    this.stale = true;
+    if (this.ctx.state !== 'running') this.ctx.resume().catch(() => {});
+  }
 }
+
+/** A quarter second of silence: 8 kHz, 8 bit, mono. */
+const SILENT_WAV = (() => {
+  const n = 2000, le = (v, size) => String.fromCharCode(...Array.from({ length: size }, (_, i) => (v >> (8 * i)) & 255));
+  const wav = 'RIFF' + le(36 + n, 4) + 'WAVEfmt ' + le(16, 4) + le(1, 2) + le(1, 2) + le(8000, 4) + le(8000, 4) + le(1, 2) + le(8, 2) + 'data' + le(n, 4) + '\x80'.repeat(n);
+  return 'data:audio/wav;base64,' + btoa(wav);
+})();
 
 function now() { return globalThis.performance ? performance.now() : Date.now(); }

@@ -2,7 +2,10 @@
 //
 // A drawing is never moved as one flat card. Each frame it is cut into STRIPS horizontal bands, and every band is
 // bent, widened and shifted on its own around the planted foot. Springs drive the bend, so ears and hood arrive
-// about 70 ms after the body. A pose change is a squash of about 50 ms with a very short cross-fade inside it.
+// about 70 ms after the body. Going into an action is a squash with a 50 ms cross-fade; coming back is a soft 200 ms one.
+//
+// She only acts when the player does. Left alone she keeps one drawing and one place and just breathes: nothing in
+// here moves her on the beat.
 import { CharacterStage } from './character_stage.js';
 import { rgba, star } from './board.js';
 import { TAU, RAINBOW, INK, clamp, lerp, smooth, outCubic, mix, surface } from './gfx.js';
@@ -21,7 +24,17 @@ const POSES = {
   miss: { x: 0.46, y: 0.8915, lean: -0.5, tip: [0.38, 0.175], drips: [[0.18, 0.6], [0.24, 0.67], [0.64, 0.64]] },
   victory: { x: 0.465, y: 0.8955, lean: 0.1, drips: [[0.29, 0.54], [0.56, 0.62], [0.68, 0.36]] },
 };
+// What a pose does in its first frame: width, height, step to the side, step up (shares of her size) and turn. A loose spring brings it back.
+const PUNCH = {
+  strike_l: [0.18, -0.12, 0.07, 0, 0.05], strike_r: [-0.12, 0.18, 0.02, 0.03, -0.05], flag_wink: [0.13, -0.1, 0.03, 0, 0.045],
+  fever: [-0.12, 0.18, 0, 0.03, 0], miss: [0.18, -0.12, -0.05, 0, 0], victory: [-0.12, 0.18, 0, 0.02, 0.03],
+};
+const TRAIL = { strike_l: [-1, 0.06], strike_r: [-0.72, 0.6], fever: [0, 1] }; // where the two afterimages stay behind
+const GHOST = 180; // ms
 const HOLDS = { IDLE_GROOVE: 'idle', FEVER_DANCE: 'fever', MISS_RECOIL: 'miss', VICTORY_ENCORE: 'victory' };
+const ACTION = 320; // ms a strike or a wink is held
+const HOT = 1200; // ms after the last action until FEVER goes from the leap to calm, glowing breathing
+const BREATH = 2.6; // seconds
 const GOO = ['#FF4FC3', '#35F3FF', '#B15CFF', '#FFE84A'];
 const hump = (x) => Math.exp(-x * x);
 
@@ -40,28 +53,33 @@ export class SlimeCharacter extends CharacterStage {
   constructor(art) {
     super();
     this.art = art; this.pet = new Pet(art.pet);
-    this.pose = 'idle_a'; this.old = null; this.poseAt = -1e9; this.step = null;
+    this.pose = 'idle_a'; this.old = null; this.poseAt = -1e9; this.fade = 50; this.step = null; this.leap = 1;
     this.body = new Spring(18, 0.55); // lean
     this.ears = new Spring(12, 0.42); // follows the lean late: 2 × 0.42 / 12 = 70 ms
     this.jelly = new Spring(38, 0.3); // squash
     this.flop = new Spring(14, 0.3); // the ears' own bounce
-    this.eyeX = new Spring(9, 0.85); this.eyeY = new Spring(9, 0.85);
-    this.wobble = 0; this.up = 0; this.beatNo = -1; this.halfNo = -1;
+    this.eyeX = new Spring(5, 0.95); this.eyeY = new Spring(5, 0.95);
+    this.punch = new Spring(26, 0.32); this.blow = PUNCH.strike_l; this.hitAt = -1e9; // the burst into an action: 1 = first frame, swings past 0 and settles
+    this.squash = this.shift = this.air = this.tilt = 0;
+    this.wobble = 0; this.up = 0; this.beatNo = -1;
+    this.rest = 'idle_a'; this.acted = -1e9; this.heat = 0; this.spin = 0; // resting drawing, last action, how fresh it is, angle of the ring
     this.goo = []; this.waves = []; this.front = []; this.aim = null; this.recoil = 0;
     this.halos = Object.fromEntries(Object.keys(POSES).map((name) => [name, this.outline(art[name])]));
+    this.ghosts = Object.fromEntries(Object.keys(TRAIL).map((name) => [name, ['#35F3FF', '#FF4FC3'].map((color) => this.tint(art[name], color))]));
     this.aura = this.ring();
     this.pad = surface(2, 2);
   }
 
   layout(box) {
     super.layout(box);
-    const size = (this.size = Math.min(box.h * 1.07, box.w * 1.16));
+    const size = (this.size = box.hero ? Math.min(box.h * 1.6, box.w * 1.3) : Math.min(box.h * 1.07, box.w * 1.16));
+    this.leap = box.hero ? 0.35 : 1;
     this.cx = box.x + box.w * 0.5;
     this.res = Math.min(2, globalThis.devicePixelRatio || 1, 1100 / size);
     this.pad = surface(size * 1.5 * this.res, size * 1.34 * this.res);
-    const side = Math.min(size * 0.66, box.w / 2 - size * 0.17), tight = side < size * 0.5, pet = size * (tight ? 0.27 : 0.33);
+    const side = Math.min(size * 0.66, box.w / 2 - size * 0.19), tight = side < size * 0.5, pet = size * (tight ? 0.27 : 0.33);
     this.pet.layout({
-      size: pet, x: this.cx + side, y: box.floor - size * (tight ? 0.85 : 0.62), rx: size * (tight ? 0.05 : 0.11), ry: size * 0.07,
+      size: pet, x: this.cx + side, y: box.floor - size * (box.hero ? 0.55 : tight ? (box.h < 300 ? 0.5 : 0.85) : 0.62), rx: size * (tight ? 0.05 : 0.11), ry: size * 0.07,
       body: { x: this.cx, y: box.floor - size * 0.25, rx: Math.min(size * 0.52, this.cx - pet * 0.56), ry: size * 0.19 },
     });
   }
@@ -71,30 +89,35 @@ export class SlimeCharacter extends CharacterStage {
   }
   reset(t) {
     super.reset(t);
-    this.step = null; this.goo.length = this.waves.length = this.front.length = 0; this.pet.reset(); this.wobble = 0;
+    this.step = null; this.goo.length = this.waves.length = this.front.length = 0; this.pet.reset(); this.wobble = 0; this.rest = 'idle_a'; this.acted = -1e9; this.punch.set(0); this.hitAt = -1e9;
   }
   get lift() { return clamp(this.up * 5); }
   /** True while something has to be drawn over the board. */
   get reaching() { return this.front.length > 0 || this.pet.dashing; }
 
+  /** Where a blow leaves her: glove, shoe or fingertip of the current drawing. */
+  hand() { return this.at(POSES[this.pose].tip || [0.6, 0.42]); }
+
   // ---- states ---------------------------------------------------------------------------------
   enter(state, previous, t) {
-    this.step = null;
+    this.step = null; this.acted = t;
     if (state === 'MISS_RECOIL') { this.recoil = t; this.wobble = 1.7; this.ears.kick(-9); this.splash(t, 14, 1); }
     if (state === 'FEVER_DANCE') { this.wobble = 1; this.splash(t, 24, 1.2); }
     if (state === 'VICTORY_ENCORE') { this.wobble = 0.8; this.splash(t, 20, 1.1); }
   }
   move(state, t, { power = 0, side = 0, to, area } = {}) {
-    const play = (...steps) => { this.step = { t, steps, end: steps[steps.length - 1][1] }; };
-    if (state === 'STRIKE_LEFT') play(['strike_l', 300]);
-    else if (state === 'STRIKE_RIGHT') play(['strike_r', 300]);
+    this.acted = t;
+    const play = (...steps) => { this.step = { t, steps, end: steps[steps.length - 1][1] }; if (steps[0][0] === this.pose) this.hit(this.pose, t); };
+    if (state === 'STRIKE_LEFT') play(['strike_l', ACTION]);
+    else if (state === 'STRIKE_RIGHT') play(['strike_r', ACTION]);
     else if (state === 'COMBO_SMASH') {
       const hit = side ? 'strike_r' : 'strike_l';
-      if (power > 0.35) play([hit, 170], ['fever', 560]); else play([hit, 340]);
+      if (power > 0.35) play([hit, 170], ['fever', 560]); else play([hit, ACTION]);
+      this.rest = this.rest === 'idle_a' ? 'idle_b' : 'idle_a'; // a big combo lands on the other foot, and she stays there
       this.wobble = Math.max(this.wobble, 0.6 + power); this.splash(t, 10 + power * 20, 0.8 + power * 0.5);
       if (to && !this.reduced) this.pet.sprint(t, to, this.size * 0.95);
     } else if (state === 'FLAG_WINK') {
-      play(['flag_wink', 430]);
+      play(['flag_wink', ACTION]);
       if (to) this.front.push({ kind: 'dart', t: t + 60, life: 420, to });
     } else if (state === 'FEVER_SCAN_ULT') {
       play(['strike_l', 190], ['fever', 900]);
@@ -103,40 +126,44 @@ export class SlimeCharacter extends CharacterStage {
     }
   }
   /** The drawing that belongs on stage right now. */
-  want(t, beat) {
+  want(t) {
     if (this.step) {
       const at = t - this.step.t, now = this.step.steps.find(([, until]) => at < until);
       if (now) return now[0];
       this.step = null;
     }
-    const hold = HOLDS[this.hold], odd = Math.floor(beat) % 2;
-    if (hold === 'idle') return odd ? 'idle_b' : 'idle_a';
-    if (hold === 'fever') return odd ? 'strike_r' : 'fever';
-    return hold;
+    const hold = HOLDS[this.hold];
+    return hold === 'idle' || (hold === 'fever' && t - this.acted >= HOT) ? this.rest : hold;
   }
   swap(pose, t, calm) {
     this.old = this.pose; this.pose = pose; this.poseAt = t;
-    const strike = pose.startsWith('strike'), soft = pose.startsWith('idle') && this.old.startsWith('idle');
-    this.jelly.kick((soft ? 3.4 : 5.6) * calm);
+    const strike = pose.startsWith('strike');
+    this.fade = pose.startsWith('idle') ? 70 : 50;
+    if (PUNCH[pose]) this.hit(pose, t); else this.jelly.kick(3 * calm); // back to rest: a short blend and a light landing
     if (strike || pose === 'fever') this.wobble = Math.max(this.wobble, 0.45);
     if (strike && this.hold !== 'MISS_RECOIL') this.waves.push({ kind: pose, t, life: pose === 'strike_l' ? 330 : 420 });
     if (strike && this.act > 0.6) this.waves.push({ kind: 'ripple', t, life: 900 });
+  }
+
+  /** The burst: pushed out of shape at once, then the spring swings it back. */
+  hit(pose, t) {
+    this.blow = PUNCH[pose]; this.hitAt = t; this.punch.set(this.reduced ? 0.2 : 1); this.jelly.kick(this.reduced ? 0.4 : 1.6);
   }
 
   // ---- soft body ------------------------------------------------------------------------------
   /** Where a height on the drawing ends up. h: 0 at the planted foot, 1 at the tip of the ears. */
   bend(h) {
     const s = this.size, top = clamp((h - 0.6) / 0.4, 0, 1.1), head = smooth(clamp((h - 0.3) / 0.45)), k = clamp(h, 0, 1.1), w = this.wobble * this.soft;
-    const x = this.body.x * 0.075 * k ** 1.5 + this.eyeX.x * 0.05 * head + (this.ears.x - this.body.x) * 0.17 * top ** 1.4
-      + w * 0.014 * k * Math.sin(h * 9 - this.time * 27) + this.sway * 0.012 * Math.sin(h * 5 - this.time * 2.6) * k;
-    const y = h * TALL * (1 - this.jelly.x * (1 - 0.25 * k)) + (this.breath * 0.007 - this.eyeY.x * 0.014) * head - (this.flop.x - this.jelly.x) * 0.16 * top ** 1.4;
-    const wide = (1 + this.jelly.x * 0.7) * (1 + this.breath * 0.016 * hump((h - 0.56) / 0.17)) * (1 + w * 0.022 * Math.sin(h * 12 + this.time * 21)) * (1 - Math.abs(this.eyeX.x) * 0.03 * head);
+    const x = this.body.x * 0.075 * k ** 1.5 + this.eyeX.x * 0.034 * head + (this.ears.x - this.body.x) * 0.17 * top ** 1.4
+      + w * 0.014 * k * Math.sin(h * 9 - this.time * 27) + this.sway * 0.007 * Math.sin(h * 4 - this.time * 1.9) * top ** 1.4; // only the hood and ears drift
+    const y = h * TALL * (1 - this.squash * (1 - 0.25 * k)) + (this.breath * 0.007 - this.eyeY.x * 0.014) * head - (this.flop.x - this.squash) * 0.16 * top ** 1.4;
+    const wide = (1 + this.jelly.x * 0.7 + this.punch.x * this.blow[0]) * (1 + this.breath * 0.016 * hump((h - 0.56) / 0.17)) * (1 + w * 0.022 * Math.sin(h * 12 + this.time * 21)) * (1 - Math.abs(this.eyeX.x) * 0.03 * head);
     return { x: x * s, y: -y * s, wide };
   }
   /** A point of the current drawing in CSS pixels, after bending. */
   at([u, v]) {
     const p = POSES[this.pose], b = this.bend((p.y - v) / TALL), x = b.x + (u - p.x) * this.size * b.wide, c = Math.cos(this.tilt), s = Math.sin(this.tilt);
-    return { x: this.cx + x * c - b.y * s, y: this.box.floor - this.up * this.size + x * s + b.y * c };
+    return { x: this.cx + this.shift + x * c - b.y * s, y: this.box.floor - this.up * this.size + x * s + b.y * c };
   }
   /** Paints one drawing, or its outline, band by band into the pad. */
   mesh(g, image, pose, grow = 0) {
@@ -155,10 +182,10 @@ export class SlimeCharacter extends CharacterStage {
     }
     g.setTransform(1, 0, 0, 1, 0, 0);
   }
-  blit(g, alpha) {
+  blit(g, alpha, dx = 0, dy = 0) {
     const { pad, res, size } = this, w = pad.width / res, h = pad.height / res;
     g.globalAlpha = alpha;
-    g.drawImage(pad, this.cx - w / 2, this.box.floor - this.up * size - h + size * 0.17, w, h);
+    g.drawImage(pad, this.cx + this.shift + dx - w / 2, this.box.floor + dy - this.up * size - h + size * 0.17, w, h);
     g.globalAlpha = 1;
   }
   clean() { const g = this.pad.getContext('2d'); g.setTransform(1, 0, 0, 1, 0, 0); g.globalCompositeOperation = 'source-over'; g.clearRect(0, 0, this.pad.width, this.pad.height); return g; }
@@ -172,6 +199,12 @@ export class SlimeCharacter extends CharacterStage {
     g.shadowBlur = 0; g.globalAlpha = 1;
     for (let i = 0; i < 20; i++) g.drawImage(flat, pad + Math.cos((i / 20) * TAU) * 3.6, pad + Math.sin((i / 20) * TAU) * 3.6);
     return { c, grow: pad / n };
+  }
+  /** The drawing in one neon colour with its lines still showing, for the afterimages. */
+  tint(image, color) {
+    const n = 480, c = surface(n, n), g = c.getContext('2d');
+    g.drawImage(image, 0, 0, n, n); g.globalCompositeOperation = 'source-atop'; g.globalAlpha = 0.78; g.fillStyle = color; g.fillRect(0, 0, n, n);
+    return c;
   }
   /** Rainbow ring that turns behind her in FEVER. */
   ring() {
@@ -198,13 +231,13 @@ export class SlimeCharacter extends CharacterStage {
     }
   }
   ooze(t, act, mood) {
-    const s = this.size, many = this.reduced ? (this.beatNo % 4 ? 0 : 1) : 1 + Math.round(act * 0.7);
+    const s = this.size, quiet = this.reduced || this.heat < 0.5, many = quiet ? (this.beatNo % 4 ? 0 : 1) : 1 + Math.round(act * 0.7);
     for (let i = 0; i < many && this.goo.length < 90; i++) {
       const p = this.at(POSES[this.pose].drips[Math.floor(Math.random() * 3)]);
       this.goo.push({ kind: 'drop', t: t + i * 60, ...p, vx: (Math.random() - 0.5) * s * 0.06, vy: 0, r: s * (0.009 + Math.random() * 0.007), life: 1500, color: GOO[(this.beatNo + i) % 3] });
       this.goo.push({ kind: 'bubble', back: true, t: t + i * 110, x: this.cx + (Math.random() - 0.5) * s * 0.75, y: this.box.floor + s * 0.02, vx: 0, vy: -s * (0.12 + Math.random() * 0.12) * (mood === 'fever' ? 2 : 1), r: s * (0.009 + Math.random() * 0.016), life: 2100, color: GOO[i % 3], sway: Math.random() * TAU });
     }
-    if (!this.reduced && (mood === 'victory' || act > 2.4)) for (let i = 0; i < 3; i++) {
+    if (!this.reduced && (mood === 'victory' || act > 2.4) && !(quiet && this.beatNo % 2)) for (let i = 0; i < 3; i++) {
       this.goo.push({ kind: 'glint', t: t + i * 90, x: this.cx + (Math.random() - 0.5) * s * 1.15, y: this.box.floor - s * (0.75 + Math.random() * 0.25), vx: (Math.random() - 0.5) * s * 0.05, vy: s * 0.17, r: s * (0.014 + Math.random() * 0.018), life: 2000, back: true, color: RAINBOW[Math.floor(Math.random() * 7)] });
     }
   }
@@ -289,42 +322,43 @@ export class SlimeCharacter extends CharacterStage {
 
   // ---- frame ----------------------------------------------------------------------------------
   /** Advances poses and springs. Kept apart from drawing, so it can be tested without a canvas. */
-  tick({ t, dt, beat, phase, act = 0 }) {
-    const calm = (this.soft = this.reduced ? 0.35 : 1), mood = HOLDS[this.hold], drive = 0.75 + act * 0.22;
+  tick({ t, dt, beat, act = 0 }) {
+    const calm = (this.soft = this.reduced ? 0.35 : 1), mood = HOLDS[this.hold], hot = t - this.acted < HOT;
     this.time = t / 1000; this.act = act;
-    const pose = this.want(t, beat);
-    if (pose !== this.pose) this.swap(pose, t, calm * (pose.startsWith('idle') ? drive : 1));
-    const no = Math.floor(beat), half = Math.floor(beat * 2);
-    if (half !== this.halfNo) {
-      if (no !== this.beatNo) {
-        this.beatNo = no; this.pet.beat(calm * drive);
-        if (mood !== 'miss') { this.jelly.kick(1.3 * calm * drive); this.ooze(t, act, mood); }
-      } else if (act > 1.5 && mood !== 'miss') { this.jelly.kick(1.9 * calm * smooth(clamp(act - 1.4))); this.pet.beat(calm * 0.5); } // double time
-      this.halfNo = half;
+    const pose = this.want(t);
+    if (pose !== this.pose) this.swap(pose, t, calm);
+    this.heat += ((hot ? 1 : 0) - this.heat) * Math.min(1, dt * 5); this.spin += dt * (this.reduced ? 0 : 0.35 + this.heat * 1.15);
+    const no = Math.floor(beat);
+    if (no !== this.beatNo) { // the beat may drip slime, never move her
+      this.beatNo = no;
+      if (mood !== 'miss') this.ooze(t, act, mood);
     }
     const since = (t - this.poseAt) / 1000, aim = this.aim && t - this.aim.t < 2600 && mood !== 'miss' ? this.aim : { x: 0, y: 0 };
     this.eyeX.step(aim.x * calm, dt); this.eyeY.step(aim.y * calm, dt);
-    let lean = POSES[this.pose].lean * calm * (this.pose.startsWith('idle') ? drive : 1);
-    if (mood === 'victory') lean = Math.sin(Math.PI * beat) * 0.55 * calm;
-    if (this.pose === 'miss') lean += Math.sin(since * 2.3) * 0.3 * calm;
-    this.body.step(lean, dt); this.ears.step(this.body.x + this.eyeX.x * 0.45, dt);
-    this.jelly.step(0, dt); this.jelly.x = clamp(this.jelly.x, -0.12, 0.17); this.flop.step(this.jelly.x, dt);
-    this.wobble = mood === 'miss' ? Math.max(0.35, this.wobble - dt * 1.5) : Math.max(0, this.wobble - dt * 2.2);
-    this.sway = calm; this.breath = Math.sin(this.time * TAU * 0.42) * calm;
-    // Only the airborne drawing leaves the floor. Every other pose keeps its foot on the same point.
-    const jump = this.pose === 'fever' ? (0.035 + 0.075 * Math.sin(Math.PI * (this.step ? clamp(since / 0.4) : phase))) * (this.reduced ? 0.4 : 1) : 0;
-    this.up += (jump - this.up) * Math.min(1, dt * 26);
-    if (this.pose !== 'fever' && this.up < 0.004) this.up = 0;
+    let lean = POSES[this.pose].lean * calm;
+    if (this.pose === 'victory') lean += Math.sin(since * 9) * 0.6 * Math.exp(-since * 2.4) * calm; // one cheer, then calm
+    if (this.pose === 'miss') lean += Math.sin(since * 7) * 0.4 * Math.exp(-since * 2.4) * calm;
+    this.body.step(lean, dt); this.ears.step(this.body.x + this.eyeX.x * 0.3, dt);
+    this.jelly.step(0, dt); this.jelly.x = clamp(this.jelly.x, -0.12, 0.17);
+    this.punch.step(0, dt); if (Math.abs(this.punch.x) < 0.002 && Math.abs(this.punch.v) < 0.05) this.punch.set(0);
+    this.squash = this.jelly.x - this.punch.x * this.blow[1]; this.shift = this.punch.x * this.blow[2] * this.size; this.flop.step(this.squash, dt);
+    this.wobble = Math.max(0, this.wobble - dt * (mood === 'miss' ? 1.5 : 2.2));
+    this.sway = calm; this.breath = Math.sin((this.time * TAU) / BREATH) * calm;
+    // Only the leap and the first cheer leave the floor, once each. Every other pose keeps its foot on the same point.
+    const arc = Math.sin(Math.PI * clamp(since / 0.42)), jump = (this.pose === 'fever' ? 0.035 + 0.075 * arc + 0.006 * this.breath : this.pose === 'victory' ? 0.05 * arc : 0) * (this.reduced ? 0.4 : 1) * this.leap;
+    this.air += (jump - this.air) * Math.min(1, dt * 26);
+    if (!jump && this.air < 0.004) this.air = 0;
+    this.up = this.air + Math.max(0, this.punch.x) * this.blow[3] * this.leap;
     const gone = (t - this.recoil) / 1000;
-    this.tilt = mood === 'miss' ? (-0.24 * Math.exp(-gone * 3.2) * Math.cos(gone * 11) + Math.sin(gone * 2.1) * 0.022) * calm : 0;
-    this.pet.step({ t, dt, act, mood, reduced: this.reduced });
+    this.tilt = mood === 'miss' ? -0.24 * Math.exp(-gone * 3.6) * Math.cos(gone * 9) * calm : this.punch.x * this.blow[4];
+    this.pet.step({ t, dt, mood: mood === 'fever' && !hot ? 'idle' : mood, reduced: this.reduced });
   }
 
   rim(g, beat, pulse) {
     const w = this.pad.width, h = this.pad.height, a = this.act, [c1, c2, c3] = this.colors;
     const ink = g.createLinearGradient(0, h * 0.1, w, h * 0.9);
     if (HOLDS[this.hold] === 'miss') { ink.addColorStop(0, '#FF2E7E'); ink.addColorStop(1, '#FF6FB1'); }
-    else if (a > 2.2) for (let i = 0; i <= 6; i++) ink.addColorStop(i / 6, RAINBOW[(i + Math.floor(beat * 2)) % 7]);
+    else if (a > 2.2) for (let i = 0; i <= 6; i++) ink.addColorStop(i / 6, mix(RAINBOW[(i + Math.floor(beat / 2)) % 7], RAINBOW[(i + Math.floor(beat / 2) + 1) % 7], (beat / 2) % 1));
     else { // soft violet in Act I, then pink against cyan, then the track's hot colour on the beat
       const k = smooth(clamp(a)), hot = smooth(clamp(a - 1)) * pulse;
       ink.addColorStop(0.2, mix(mix('#A78BFF', '#FF4FC3', k), c3 || c1, hot)); ink.addColorStop(0.8, mix(mix('#8F7BFF', '#35F3FF', k), c2, hot * 0.5));
@@ -334,11 +368,11 @@ export class SlimeCharacter extends CharacterStage {
 
   draw(g, frame) {
     this.tick(frame);
-    const { t, beat, pulse, fever } = frame, s = this.size, change = clamp((t - this.poseAt) / 50), look = { colors: this.colors, act: this.act, pulse };
+    const { t, beat, pulse, fever } = frame, s = this.size, change = clamp((t - this.poseAt) / this.fade), soft = this.fade > 50, look = { colors: this.colors, act: this.act, pulse };
     if (fever > 0.02) {
-      const r = s * (0.98 + pulse * 0.08);
-      g.save(); g.translate(this.cx, this.box.floor - s * 0.42); g.rotate(this.reduced ? 0 : this.time * 1.5);
-      g.globalAlpha = fever * (0.5 + pulse * 0.25); g.drawImage(this.aura, -r / 2 * 1.2, -r / 2 * 1.2, r * 1.2, r * 1.2); g.restore();
+      const r = s * (0.98 + pulse * 0.08 * this.heat);
+      g.save(); g.translate(this.cx, this.box.floor - s * 0.42); g.rotate(this.spin);
+      g.globalAlpha = fever * (0.5 + pulse * 0.25 * this.heat); g.drawImage(this.aura, -r / 2 * 1.2, -r / 2 * 1.2, r * 1.2, r * 1.2); g.restore();
     }
     this.drawWaves(g, t, true); this.drawGoo(g, t, true);
     const near = this.pet.dashing; // then it is drawn over the board instead
@@ -346,11 +380,17 @@ export class SlimeCharacter extends CharacterStage {
     if (this.pose === 'miss') this.drawDizzy(g, t, false);
 
     let q = this.clean();
+    const trail = TRAIL[this.pose], late = (t - this.hitAt) / GHOST;
+    if (trail && late < 1 && !this.reduced) for (let i = 1; i >= 0; i--) { // cyan close behind her, pink further back
+      const far = (0.08 + 0.09 * i) * (1 - 0.45 * outCubic(late)) * s, split = trail[0] ? 0 : (i ? 0.06 : -0.06) * s;
+      q = this.clean(); this.mesh(q, this.ghosts[this.pose][i], this.pose); this.blit(g, (i ? 0.5 : 0.62) * (1 - late * late), trail[0] * far + split, trail[1] * far);
+    }
+    q = this.clean();
     this.mesh(q, this.halos[this.pose].c, this.pose, this.halos[this.pose].grow); this.rim(q, beat, pulse);
-    this.blit(g, clamp(0.5 + this.act * 0.1 + pulse * 0.35));
-    if (change < 1 && this.old) { q = this.clean(); this.mesh(q, this.art[this.old], this.old); this.blit(g, clamp(1 - change * 1.6)); }
+    this.blit(g, clamp(0.55 + this.act * 0.1 + pulse * (0.12 + 0.23 * this.heat)) * (soft ? change : 1));
+    if (change < 1 && this.old) { q = this.clean(); this.mesh(q, this.art[this.old], this.old); this.blit(g, soft ? 1 - smooth(clamp(change * 2 - 1)) : clamp(1 - change * 1.6)); }
     // The new drawing is solid before the old one lets go, so she is never see-through.
-    q = this.clean(); this.mesh(q, this.art[this.pose], this.pose); this.blit(g, clamp(0.7 + change));
+    q = this.clean(); this.mesh(q, this.art[this.pose], this.pose); this.blit(g, soft ? smooth(clamp(change * 2)) : clamp(0.7 + change));
 
     if (this.pose === 'miss') this.drawDizzy(g, t, true);
     this.drawWaves(g, t, false); this.drawGoo(g, t, false);

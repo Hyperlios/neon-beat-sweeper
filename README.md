@@ -14,6 +14,7 @@
 | 连开 | 点已满足的数字 | 点已满足的数字 |
 | FEVER SCAN | `F` | 点按钮 |
 | 重开 | `R` | 点按钮 |
+| 选曲 | 点顶部曲目 | 点左上角曲目胶囊 |
 | 放大棋盘 | 不需要 | 15×15 窄屏点“1× / 1.5×”，单指拖动 |
 
 线上版：https://hyperlios.github.io/neon-beat-sweeper/（推送 `main` 后由 GitHub Pages 更新）
@@ -24,7 +25,11 @@
 
 ## 角色与跟宠
 
-荧光史莱姆帽兜少女有 8 张动作图，在 `src/character_slime.js` 里被切成 20 条横带逐条变形，脚底锚点不动；音符史莱姆跟宠在 `src/pet.js`，弹簧在 `src/spring.js`。
+荧光史莱姆帽兜少女有 8 张动作图，在 `src/character_slime.js` 里被切成 20 条横带逐条变形，脚底锚点不动。没有操作时只呼吸，不换图、不跳；动作图只由玩家操作触发，约 320 ms 后回到待机。音符史莱姆跟宠在 `src/pet.js`，弹簧在 `src/spring.js`。飞向格子的星光弧线和飞向 FEVER 条的星珠在 `src/stage.js`，按键的推挤和数字弹出在 `src/board.js`。
+
+## 手机声音
+
+浏览器只允许在触摸后出声，`src/audio.js` 在第一次触摸里同步解锁。iPhone 上还会把音频会话设为 playback，静音拨片拨着时也应有声；切后台回来后，下一次触摸会恢复声音。
 
 - 换同一角色的图：`python3 tools/prepare_sprites.py <源图目录>`，再核对 `character_slime.js` 里 `POSES` 的脚底、手部锚点。
 - 换成另一个角色：写一个继承 `src/character_stage.js` 中 `CharacterStage` 的类，把 `src/main.js` 里 `as Character` 那一行 import 指过去。接口会收到九种状态，见 `STATES`。

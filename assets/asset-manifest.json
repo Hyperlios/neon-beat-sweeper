@@ -4,7 +4,7 @@
     {
       "id": "slime_b_idle_a",
       "file": "assets/art/slime_b/idle_a.webp",
-      "use": "idle, first beat",
+      "use": "idle: the one resting pose",
       "width": 1024,
       "height": 1024,
       "bytes": 136478,
@@ -23,7 +23,7 @@
     {
       "id": "slime_b_idle_b",
       "file": "assets/art/slime_b/idle_b.webp",
-      "use": "idle, second beat",
+      "use": "the other resting pose: she lands on it after a big combo and stays there until the next one",
       "width": 1024,
       "height": 1024,
       "bytes": 148374,

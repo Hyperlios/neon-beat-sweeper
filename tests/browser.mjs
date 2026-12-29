@@ -76,7 +76,8 @@ export async function launch() {
       goto: async (url) => { await s('Page.navigate', { url }); await until(() => !!globalThis.__nbs && document.readyState === 'complete'); },
       move: (x, y) => mouse('mouseMoved', x, y),
       click: async (x, y, button = 'left') => { await mouse('mouseMoved', x, y); await mouse('mousePressed', x, y, button, { left: 1, right: 2, middle: 4 }[button]); await mouse('mouseReleased', x, y, button); },
-      tap: async (x, y, hold = 0) => { await s('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] }); if (hold) await sleep(hold); await s('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }); },
+      // A quick tap sends its release right behind the press, so a slow reply can never stretch it into a long press.
+      tap: async (x, y, hold = 0) => { const down = s('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] }); if (hold) { await down; await sleep(hold); } await Promise.all([down, s('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })]); },
       /** A finger that lands, moves through `steps` points and lifts. */
       drag: async (x, y, dx, dy, steps = 8) => {
         await s('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
