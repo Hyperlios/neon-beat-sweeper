@@ -6,6 +6,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { TRACKS, deduce, neighbours } from '../src/engine.js';
+import { ACT_AT } from '../src/acts.js';
 import { NUMBER_COLORS } from '../src/board.js';
 import { STRINGS } from '../src/i18n.js';
 import { launch, sleep, serve } from '../tests/browser.mjs';
@@ -137,7 +138,7 @@ async function session(track, mobile) {
     if (id === 3) assert.ok(inks.total > .9 && inks.paper > .15 && inks.dark > .15);
     if ([2,4,5,7].includes(id)) assert.ok(inks.total < .88, 'colour act expected');
     if ([1,2,4,5,7].includes(id)) {
-      const act = id === 1 ? 1 : id === 5 ? 4 : 3;
+      const act = id === 1 ? 1 : id === 5 || (id === 7 && progress >= ACT_AT[2]) ? 4 : 3;
       assert.equal(ui.act, STRINGS.zh.actNo[act-1]);
       assert.equal(ui.layers, act+1);
     }
@@ -167,7 +168,10 @@ async function session(track, mobile) {
       return { x: r.left + 7, y: r.top + 7, s: (r.width - 14)/cols };
     }, cols);
     const candy = track === TRACKS[0] && !mobile;
-    const target = track === TRACKS[2] ? .8 : .54;
+    // Stop at the actual act boundary. The phone shot needs a live board,
+    // so a chain reaching the fourth act is also a valid portrait scene.
+    const target = track === TRACKS[2] ? ACT_AT[2] : ACT_AT[1];
+    const limit = mobile || track === TRACKS[2] ? 1 : ACT_AT[2];
     let feverTaken = false;
     for (let attempt = 1; attempt <= 7; attempt++) {
       if (attempt > 1) {
@@ -195,15 +199,15 @@ async function session(track, mobile) {
         const batch = Math.max(1, Math.min(track === TRACKS[2] ? 6 : 3, Math.floor((target-progress)*(size-mines-first))));
         for (const i of d.safe.slice(0, batch)) await move(i);
         await read();
-        if (candy && !feverTaken && progress > .13 && progress < .75 && await page.run(() => !document.querySelector('#scan').disabled)) {
+        if (candy && !feverTaken && progress > .13 && progress < ACT_AT[2] && await page.run(() => !document.querySelector('#scan').disabled)) {
           await sleep(250); await photo(3); feverTaken = true;
         }
       }
-      if (progress < (target < .75 ? .75 : 1) && progress >= target && (!candy || feverTaken)) break;
+      if (progress < limit && progress >= target && (!candy || feverTaken)) break;
       console.log(label + ' skipped photo range, replaying via ' + (progress === 1 ? 'the cover' : 'retry'));
       if (attempt === 7) throw new Error('Could not obtain the right act');
     }
-    const act = target < .75 ? 3 : 4;
+    const act = progress < ACT_AT[2] ? 3 : 4;
     await page.until(a => document.querySelector('#actNo').textContent === a, STRINGS.zh.actNo[act-1]);
     // Wait for the damped motion to settle and the two-ink performance to end.
     await sleep(2850);
