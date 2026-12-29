@@ -98,13 +98,15 @@ await Promise.all([
   scenario('Cyber Pulse scan and miss', DESKTOP, 11, async ({ page, ok, state, shot, play, move, press, cell, fits, track, settle }) => {
     await track(2);
     ok('track switch', (await state()).id === 'cyber');
-    await play((s) => s.meter >= 60);
-    ok('the cheer stays behind the performer', await page.run(() => { const { x, y } = __nbs.stage.heart; const cheer = [...__nbs.stage.parts, ...__nbs.stage.rings].filter((e) => e.x === x && e.y === y); return cheer.length > 0 && cheer.every((e) => e.back); }));
-    await fits('midgame');
-    // A strike lasts about 300 ms, so the page itself watches for it, frame by frame, from before the move.
-    const strike = page.run(() => new Promise((done) => { const c = __nbs.character, t0 = performance.now(); const f = () => { const t = performance.now(); if (c.pose.startsWith('strike') && c.poseAt >= t0 && t - c.poseAt > 60) done(true); else if (t - t0 > 6000) done(false); else requestAnimationFrame(f); }; f(); }));
+    await page.run(() => { const v = globalThis.__cheer = { seen: 0, front: 0 }, f = () => { const { x, y } = __nbs.stage.heart; for (const e of [...__nbs.stage.parts, ...__nbs.stage.rings]) if (e.x === x && e.y === y) { v.seen++; if (!e.back) v.front++; } requestAnimationFrame(f); }; f(); });
+    await play((s) => s.meter >= 15);
+    // The page itself watches for the strike, frame by frame, from before the move. Early on, because the sweep that fills the meter dances instead.
+    const strike = page.run(() => new Promise((done) => { const c = __nbs.character, t0 = performance.now(); const f = () => { const t = performance.now(); if (c.pose.startsWith('strike') && c.poseAt >= t0 && t - c.poseAt > 60) done(true); else if (t - t0 > 12000) done(false); else requestAnimationFrame(f); }; f(); }));
     for (let m; m?.kind !== 'sweep';) { await sleep(500); m = await page.run(nextMove); await move(m); } // at a human pace; locks do not strike
     ok('a sweep strikes at once', await strike);
+    await play((s) => s.meter >= 60);
+    ok('the cheer stays behind the performer', await page.run(() => __cheer.seen > 0 && __cheer.front === 0), await page.run(() => __cheer));
+    await fits('midgame');
     await shot('02_cyber_pulse_midgame.png');
     await play((s) => s.fever);
     const before = await state();
@@ -177,7 +179,7 @@ await Promise.all([
   }),
 
   // The world of each track grows act by act, answers every move, and never skips ahead for a held FEVER.
-  ...['candy', 'cyber', 'starlight'].map((id, k) => scenario(`Four acts: ${id}`, DESKTOP, [1, 1, 3][k], async ({ page, ok, state, shot, move, play, track, settle }) => {
+  ...['candy', 'cyber', 'starlight'].map((id, k) => scenario(`Four acts: ${id}`, DESKTOP, [1, 3, 3][k], async ({ page, ok, state, shot, move, play, track, settle }) => {
     await track(k + 1); await sleep(140);
     const looks = [], ends = [0.25, 0.55, 0.82, 1.01];
     for (let a = 0; a < 4; a++) {
@@ -198,7 +200,7 @@ await Promise.all([
     const log = await page.run(() => __log);
     ok('four titles, in order, once each', log.titles.map((t) => t.act).join() === '0,1,2,3' && new Set(log.titles.map((t) => t.name)).size === 4 && log.titles.every((t) => t.no && t.name), log.titles);
     ok('three transitions sound', log.sweeps === 3, log.sweeps);
-    ok('the character is cued for sweeps, locks, FEVER and the clear', ['FLAG_WINK', 'FEVER_DANCE', 'VICTORY_ENCORE'].every((m) => log.moves.includes(m)) && ['idle_a', 'strike_l', 'strike_r', 'flag_wink', 'fever', 'victory'].every((p) => log.poses.includes(p)) && log.moves.some((m) => m.startsWith('STRIKE_')), [[...new Set(log.moves)], log.poses]);
+    ok('the character is cued for sweeps, locks, FEVER and the clear', ['FLAG_WINK', 'FEVER_DANCE', 'VICTORY_ENCORE'].every((m) => log.moves.includes(m)) && ['idle', 'strike_l', 'strike_r', 'flag_wink', 'fever', 'victory'].every((p) => log.poses.includes(p)) && log.moves.some((m) => m.startsWith('STRIKE_')), [[...new Set(log.moves)], log.poses]);
   })),
 
   scenario('Phone 375×667', { width: 375, height: 667, scale: 2, mobile: true }, 7, async ({ page, ok, state, shot, press, cell, move, fits, track, settle }) => {
@@ -249,11 +251,11 @@ await Promise.all([
     const sides = await page.run(() => __log.sides);
     ok('real reveals strike left and right in turn', sides.length > 5 && sides.every((v, i) => v === i % 2), sides);
     const cue = (name, detail) => page.run((n, d) => __nbs.character.trigger(n, performance.now(), d ?? {}), name, detail);
-    // Cue and wait inside the page: a strike is over in 300 ms, too short for slow polling from outside.
+    // Cue and wait inside the page: a strike is over in 0.8 s, too short for slow polling from outside.
     const strike = (pose, state, detail) => page.run((p, n, d) => new Promise((done) => { const c = __nbs.character, t0 = performance.now(); c.trigger(n, t0, d ?? {}); const f = () => { const t = performance.now(); if (c.pose === p && t - c.poseAt > 60) done(true); else if (t - t0 > 2500) done(false); else requestAnimationFrame(f); }; f(); }), pose, state, detail);
     const spot = await page.run(() => { const r = document.getElementById('board').getBoundingClientRect(); return { to: { x: r.x + r.width * 0.4, y: r.y + r.height * 0.4 }, area: { x: r.x, y: r.y, w: r.width, h: r.height } }; });
     // Frame by frame over `ms`: the pose, how far the foot has slid, and where the pet and the body are.
-    const film = (ms) => page.run((span) => new Promise((done) => { const c = __nbs.character, list = [], t0 = performance.now(); const f = () => { const foot = c.bend(0); list.push({ pose: c.pose, foot: Math.max(Math.abs(foot.x), Math.abs(foot.y), Math.abs(c.up)), body: c.bend(0.5).x, head: c.bend(0.95).x, up: c.bend(0.95).y, x: c.pet.x, y: c.pet.y, rot: c.pet.rot }); if (performance.now() - t0 < span) requestAnimationFrame(f); else done(list); }; f(); }), ms);
+    const film = (ms) => page.run((span) => new Promise((done) => { const c = __nbs.character, list = [], t0 = performance.now(); const f = () => { const foot = c.bend(0); list.push({ t: performance.now() - t0, pose: c.pose, frame: c.frame, foot: Math.max(Math.abs(foot.x), Math.abs(foot.y), Math.abs(c.up)), body: c.bend(0.5).x, head: c.bend(0.95).x, up: c.bend(0.95).y, x: c.pet.x, y: c.pet.y, rot: c.pet.rot }); if (performance.now() - t0 < span) requestAnimationFrame(f); else done(list); }; f(); }), ms);
     const span = (list, k) => Math.max(...list.map((f) => f[k])) - Math.min(...list.map((f) => f[k]));
     // Hands off: she stands, breathes, and nothing else. This is the check against the old left-right hopping.
     const still = async (label, ms, poses, size) => {
@@ -263,13 +265,16 @@ await Promise.all([
     };
     const big = await page.run(() => __nbs.character.size);
     await page.run(() => __nbs.character.look()); await cue('IDLE_GROOVE'); await sleep(2500);
-    const idle = await still('2.5 s without input', 2500, ['idle_a', 'idle_b'], big);
-    ok('she still breathes', span(idle, 'up') > 0.3, span(idle, 'up'));
-    const drift = await film(2600); ok('the pet floats up and down slowly', span(drift, 'y') > 4 && Math.max(...drift.map((f, i) => (i ? Math.abs(f.y - drift[i - 1].y) : 0))) < 4, [span(drift, 'x'), span(drift, 'y')]);
+    const idle = await still('4.5 s without input', 4500, ['idle'], big);
+    ok('she still breathes: the idle clip runs', new Set(idle.map((f) => f.frame)).size === 24, [...new Set(idle.map((f) => f.frame))]);
+    const drift = await film(2600); const speed = (f, i) => (i ? Math.abs(f.y - drift[i - 1].y) / Math.max(1, (f.t - drift[i - 1].t) / 16.7) : 0); // px per screen refresh
+    ok('the pet floats up and down slowly', span(drift, 'y') > 4 && Math.max(...drift.map(speed)) < 4, [span(drift, 'x'), span(drift, 'y')]);
     const look = async (x) => { await page.run((n) => dispatchEvent(new PointerEvent('pointermove', { clientX: n, clientY: 300 })), x); await sleep(500); return page.run(() => __nbs.character.eyeX.x); };
     const left = await look(1), right = await look(size.width - 2);
     ok('head and chest turn to the pointer', right - left > 0.3, [left, right]);
-    await shot(`pose_${id}_idle_a.png`);
+    await shot(`pose_${id}_idle.png`);
+    const sheets = await page.run(async () => Promise.all(['idle', 'strike_l', 'strike_r', 'fever'].map(async (n) => { const url = `assets/anim_${n}.webp`, r = await fetch(url), i = __nbs.character.sheets[n]; return [n, r.status, r.headers.get('content-type'), i && Math.max(i.width, i.naturalWidth || 0) >= 2048, performance.getEntriesByType('resource').some((e) => e.name.includes(url))]; })));
+    ok('all four clips load with a 200 and are ready to draw', sheets.length === 4 && sheets.every(([, status, , ready, asked]) => status === 200 && ready && asked), sheets);
     for (const [pose, state, detail] of [['strike_l', 'STRIKE_LEFT'], ['strike_r', 'STRIKE_RIGHT'], ['flag_wink', 'FLAG_WINK', { to: spot.to }], ['fever', 'FEVER_SCAN_ULT', { area: spot.area }]]) {
       ok(`pose ${pose}`, await strike(pose, state, detail)); await shot(`pose_${id}_${pose}.png`); await sleep(950);
     }
@@ -277,11 +282,16 @@ await Promise.all([
     ok('character and pet fit the stage', area.x - area.size * 0.3 > 0 && area.x + area.size * 0.3 < area.w && area.pet.x - area.pet.size / 2 - area.pet.rx > -2 && area.pet.x + area.pet.size / 2 + area.pet.rx < area.w + 2, area);
     ok('the FEVER circle stays on screen', await page.run(() => { const h = __nbs.character.pet.home; return h.body.x - h.body.rx - h.size / 2 >= 0 && h.body.rx > h.size; }));
     await cue('COMBO_SMASH', { power: 0.8, side: 1, to: spot.to });
-    const smash = await film(600); ok('a combo kicks, then leaps, and the pet sprints', ['strike_r', 'fever'].every((p) => smash.some((f) => f.pose === p)) && span(smash, id === 'desktop' ? 'x' : 'y') > 60, [span(smash, 'x'), span(smash, 'y')]);
+    const smash = await film(1300); ok('a combo kicks, then leaps, and the pet sprints', ['strike_r', 'fever'].every((p) => smash.some((f) => f.pose === p)) && span(smash, id === 'desktop' ? 'x' : 'y') > 60, [span(smash, 'x'), span(smash, 'y')]);
     await cue('FEVER_DANCE'); const dance = await film(1000); const orbit = await page.run(() => __nbs.character.pet.orbit); ok('the pet circles while FEVER is hot', orbit > 0.7, orbit);
     ok('reaching FEVER leaps once', dance.some((f) => f.pose === 'fever') && dance.filter((f, i) => i && f.pose !== dance[i - 1].pose).length <= 2, dance.length);
-    await sleep(1500); await still('FEVER while thinking', 1500, ['idle_a', 'idle_b'], big);
-    const rest = await page.run(() => __nbs.character.pet.orbit); ok('the pet calms down with her', rest < 0.1, rest); await shot(`pose_${id}_idle_b.png`);
+    await sleep(1500); await still('FEVER while thinking', 2000, ['fever'], big).then((f) => ok('the FEVER clip keeps looping', new Set(f.map((v) => v.frame)).size === 22, [...new Set(f.map((v) => v.frame))]));
+    const rest = await page.run(() => __nbs.character.pet.orbit); ok('the pet calms down with her', rest < 0.1, rest); await shot(`pose_${id}_fever_loop.png`);
+    // Each strike plays all of its drawings in order, once, and hands back to the clip that was running.
+    for (const [pose, state, count] of [['strike_l', 'STRIKE_LEFT', 16], ['strike_r', 'STRIKE_RIGHT', 14]]) {
+      await cue('IDLE_GROOVE'); await sleep(300); await cue(state, { power: 0.5 }); const f = await film(1150), hit = f.filter((v) => v.pose === pose), seen = [...new Set(hit.map((v) => v.frame))];
+      ok(`${pose}: ${count} frames in order, then back to a loop`, seen.length >= count - 2 && seen.at(-1) === count - 1 && seen.every((v, i) => !i || v > seen[i - 1]) && ['idle', 'fever'].includes(f.at(-1).pose), [seen, f.at(-1).pose]);
+    }
     ok('the next move strikes again', await strike('strike_l', 'STRIKE_LEFT'));
     await cue('MISS_RECOIL'); const hurt = await film(500); await shot(`pose_${id}_miss.png`);
     ok('a miss knocks both over', hurt.at(-1).pose === 'miss' && Math.min(...hurt.map((f) => f.rot)) < -0.3, hurt.at(-1));
@@ -295,20 +305,23 @@ await Promise.all([
   // What a move sets off, read frame by frame from the running game.
   ...[['desktop', DESKTOP], ['phone', { width: 390, height: 844, scale: 2, mobile: true }]].map(([id, size]) => scenario(`Liveliness: ${id}`, size, 7, async ({ page, ok, state, press, move, cell, track, settle }) => {
     const watch = (ms) => page.run((span) => { globalThis.__seen = new Promise((done) => {
-      const { stage, board, character } = __nbs, bar = document.querySelector('.fever-bar'), score = document.getElementById('score'), t0 = performance.now(), v = { arcs: 0, to: null, orbs: 0, pushes: 0, punch: 0, ghost: 0, jolt: 0, rolls: new Set(), curtain: 0 };
+      const { stage, board, character } = __nbs, tint = character.tint, bar = document.querySelector('.fever-bar'), score = document.getElementById('score'), t0 = performance.now(), v = { arcs: 0, to: null, orbs: 0, pushes: 0, punch: 0, ghost: 0, jolt: 0, rolls: new Set(), curtain: 0 };
       const f = () => {
         v.arcs = Math.max(v.arcs, stage.arcs.length); v.to ??= stage.arcs[0]?.to; v.orbs = Math.max(v.orbs, stage.orbs.length); v.pushes = Math.max(v.pushes, board.pushes.size); v.punch = Math.max(v.punch, Math.abs(character.punch.x));
-        if (performance.now() - character.hitAt < 180) v.ghost++; if (bar.style.scale) v.jolt++; v.rolls.add(score.textContent); if (document.getElementById('wipe').getAnimations().length) v.curtain = performance.now() - t0;
-        if (performance.now() - t0 < span) requestAnimationFrame(f); else done({ ...v, rolls: v.rolls.size });
-      }; f(); }); }, ms);
+        if (bar.style.scale) v.jolt++; v.rolls.add(score.textContent); if (document.getElementById('wipe').getAnimations().length) v.curtain = performance.now() - t0;
+        if (performance.now() - t0 < span) requestAnimationFrame(f); else { delete character.tint; done({ ...v, rolls: v.rolls.size }); }
+      }; character.tint = function (...a) { v.ghost++; return tint.apply(this, a); }; f(); }); }, ms);
     const seen = () => page.run(() => __seen), first = await page.run(nextMove), aim = await cell(first.i);
-    await watch(1500); await move(first); const v = await seen();
+    await watch(2500); await move(first); const v = await seen();
     ok('a slime star flies to the tile that was hit', v.arcs > 0 && Math.hypot(v.to.x - aim.x, v.to.y - aim.y) < 1.5, [v.to, aim]);
     ok('neighbours get pushed', v.pushes > 4, v.pushes); ok('beads fly and jolt the FEVER bar', v.orbs > 1 && v.jolt > 0, [v.orbs, v.jolt]);
     ok('the strike bursts and trails', v.punch > 0.5 && v.ghost > 0, [v.punch, v.ghost]);
-    await sleep(900); // everything comes to rest by itself
-    const rest = await page.run(() => ({ arcs: __nbs.stage.arcs.length, orbs: __nbs.stage.orbs.length, pushes: __nbs.board.pushes.size, punch: Math.abs(__nbs.character.punch.x), bar: document.querySelector('.fever-bar').style.scale, score: document.getElementById('score').textContent.replace(/\D/g, '') === String(__nbs.game.score), meter: Math.abs(parseFloat(document.getElementById('meter').style.transform.slice(7)) - __nbs.game.meter / 100) }));
-    ok('it all settles on the true numbers', !rest.arcs && !rest.orbs && !rest.pushes && rest.punch < 0.02 && !rest.bar && rest.score && rest.meter < 0.001, rest);
+    const settled = () => page.run(() => ({ arcs: __nbs.stage.arcs.length, orbs: __nbs.stage.orbs.length, pushes: __nbs.board.pushes.size, punch: Math.abs(__nbs.character.punch.x), bar: document.querySelector('.fever-bar').style.scale, score: document.getElementById('score').textContent.replace(/\D/g, '') === String(__nbs.game.score), meter: Math.abs(parseFloat(document.getElementById('meter').style.transform.slice(7)) - __nbs.game.meter / 100) }));
+    // Everything comes to rest by itself; a busy computer draws fewer frames and needs a little longer.
+    const still = (r) => !r.arcs && !r.orbs && !r.pushes && r.punch < 0.02 && !r.bar && r.score && r.meter < 0.001;
+    let rest = await settled();
+    for (let n = 0; n < 16 && !still(rest); n++) { await sleep(250); rest = await settled(); }
+    ok('it all settles on the true numbers', still(rest), rest);
     // A roll lasts 240 ms, so a busy computer can skip its frames; later sweeps then get a turn to show it.
     let rolls = v.rolls;
     for (let n = 0; n < 12 && rolls <= 3; n++) { await watch(500); await move(await page.run(nextMove)); rolls = Math.max(rolls, (await seen()).rolls); }
@@ -517,6 +530,29 @@ await scenario('Frame rate', { width: 390, height: 844, scale: 3, mobile: true }
     console.log(`  frame time ${(await state()).id}: median ${f.median} ms, p95 ${f.p95} ms`);
     ok(`act IV stays smooth on track ${k + 1}`, f.median < 20 && f.p95 < 40, f);
   }
+});
+// The four clips on a desktop screen, unthrottled: at rest, throwing punches and through FEVER.
+await scenario('Frame rate on a desktop', DESKTOP, 3, async ({ page, ok, track, settle }) => {
+  const watch = () => page.run(() => new Promise((done) => {
+    const all = [], drawings = new Set(); let last = 0;
+    const step = (t) => {
+      if (last) all.push(t - last); last = t; drawings.add(__nbs.character.pose + __nbs.character.frame);
+      if (all.length < 240) requestAnimationFrame(step);
+      else { all.sort((a, b) => a - b); done({ median: +all[120].toFixed(1), p95: +all[228].toFixed(1), max: +all[239].toFixed(1), drawings: drawings.size }); }
+    };
+    requestAnimationFrame(step);
+  }));
+  const move = async () => { const m = await page.run(nextMove); await page.run((m) => __nbs.act(m.kind, m.i, false), m); };
+  const rate = async (name, busy) => {
+    const [f] = await Promise.all([watch(), (async () => { for (let n = 0; busy && n < 9; n++) { await move(); await sleep(400); } })()]);
+    console.log(`  frame time desktop ${name}: median ${f.median} ms, p95 ${f.p95} ms, max ${f.max} ms, ${f.drawings} drawings`);
+    ok(`60 a second on a desktop ${name}`, f.median < 17.5 && f.p95 < 20 && f.drawings > 10, f);
+  };
+  await track(3); await settle(); await sleep(1500);
+  await rate('at rest', false); await rate('while playing', true);
+  for (let n = 0; n < 200 && !(await page.run(() => __nbs.game.fever)); n++) await move();
+  await sleep(1500); ok('FEVER is on', await page.run(() => __nbs.game.fever && __nbs.character.pose === 'fever'));
+  await rate('in FEVER', false);
 });
 await chrome.close(); server.close();
 console.log(`${root}\n${passed} checks passed, ${failures.length} failed`);

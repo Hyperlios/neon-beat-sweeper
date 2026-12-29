@@ -16,7 +16,7 @@ export class Pet {
 
   /** x, y: where it floats. rx, ry: how far. body: what it circles in FEVER. size: sprite edge. */
   layout(home) { this.home = home; this.trail.length = 0; }
-  reset() { this.dash = null; this.upset = this.shock = 0; this.trail.length = 0; }
+  reset() { this.dash = null; this.leaving = false; this.upset = this.shock = 0; this.trail.length = 0; }
 
   /** A short sprint towards a point on the board and back. */
   sprint(t, to, far) {
@@ -31,14 +31,17 @@ export class Pet {
     this.squash.step(0, dt);
     this.path += dt * 1.35 * (reduced ? 0.5 : 1); // up and down in 4.7 s
     this.turn += dt * (reduced ? 0.8 : 4.6);
-    this.orbit += ((mood === 'fever' ? 1 : 0) - this.orbit) * Math.min(1, dt * 4.5);
+    // It leaves the circle on the far side of her, so the way home never crosses her face.
+    this.leaving = mood !== 'fever' && this.orbit > 0.1 && (this.leaving || this.behind || this.orbit < 0.5);
+    const hot = mood === 'fever' || (this.orbit > 0.1 && !this.leaving);
+    this.orbit += (hot - this.orbit) * Math.min(1, dt * 4.5);
     if (mood === 'miss' && this.upset < 0.02) this.shock = 1;
     this.shock = Math.max(0, this.shock - dt * 1.4);
     this.upset += ((mood === 'miss' ? 1 : 0) - this.upset) * Math.min(1, dt * 14);
     const ax = h.x + Math.sin(this.path / 2) * h.rx, ay = h.y + Math.sin(this.path) * h.ry;
     const bx = h.body.x + Math.cos(this.turn) * h.body.rx, by = h.body.y + Math.sin(this.turn) * h.body.ry;
     let x = lerp(ax, bx, this.orbit), y = lerp(ay, by, this.orbit);
-    this.behind = this.orbit > 0.5 && Math.sin(this.turn) < 0;
+    this.behind = this.leaving ? this.behind : this.orbit > 0.5 && Math.sin(this.turn) < 0;
     let rot = Math.cos(this.path / 2) * 0.06 * calm + Math.cos(this.turn) * 0.22 * this.orbit * calm;
     if (this.dash) {
       const p = (t - this.dash.t) / this.dash.life;

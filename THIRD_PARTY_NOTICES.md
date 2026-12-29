@@ -38,4 +38,4 @@ Looked up on GitHub before the four-act stage and the character interface were b
 
 ## Character art
 
-The nine drawings (eight poses of the slime-hoodie girl and her music-note slime pet) were generated for this project with the GPT `image_gen` tool built into Codex. See `assets/asset-manifest.json` in the source repository. The visual style takes cues from arcade rhythm games; no third-party characters, logos, music or artwork are used.
+The nine drawings (eight poses of the slime-hoodie girl and her music-note slime pet) were generated for this project with the GPT `image_gen` tool built into Codex. The four animation sheets (`assets/anim_*.webp`) were made from those drawings with Jimeng Seedance 1.0 Fast, then keyed and packed by `tools/build_anim.py`. See `assets/asset-manifest.json` in the source repository. The visual style takes cues from arcade rhythm games; no third-party characters, logos, music or artwork are used.

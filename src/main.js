@@ -569,7 +569,8 @@ function frame(now) {
   requestAnimationFrame(frame);
   const dt = Math.min(0.1, Math.max(0, (now - last) / 1000));
   last = now;
-  if (!dialogOpen()) game.tick(dt);
+  character.paused = dialogOpen();
+  if (!character.paused) game.tick(dt);
   const beat = audio.getBeat(), ph = audio.getBeatPhase();
   const show = game.state !== 'lost' && (game.fever || now < feverUntil || game.state === 'won');
   if (show !== feverOn) {

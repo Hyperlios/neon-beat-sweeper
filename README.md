@@ -46,6 +46,7 @@ node tests/audio.test.mjs                  # 离线渲染三首曲子并测量�
 node tests/e2e.test.mjs [目录] [--shots 目录] [--only 场景名]  # 无头 Chrome 全流程；--only 只跑名字匹配的场景
 python3 tools/preview_sheets.py 截图目录  # 用 --shots 的截图拼出预览图 07 和 08
 python3 tools/prepare_sprites.py <源图目录>   # 1536 px PNG → assets/art/slime_b（Pillow）
+python3 tools/build_anim.py <原帧目录> --out assets  # 绿幕 PNG 原帧 → assets/anim_*.webp（Pillow、NumPy、SciPy）
 node tools/make_cover.mjs                  # itch-cover.png
 python3 tools/build_zip.py                 # itch-io-upload.zip
 ```

@@ -5,7 +5,7 @@ import * as E from '../src/engine.js';
 import { STRINGS } from '../src/i18n.js';
 import { World, ACT_AT, actAt, wakeAt } from '../src/world.js';
 import { CharacterStage, STATES } from '../src/character_stage.js';
-import { SlimeCharacter } from '../src/character_slime.js';
+import { SlimeCharacter, CLIPS } from '../src/character_slime.js';
 import { Spring } from '../src/spring.js';
 
 const { TRACKS, RULES, Game, deduce } = E;
@@ -171,17 +171,39 @@ test('slow scan runs still reach the B and A ranks', () => {
   for (let r = 0; r <= 100; r++) { ranks.add(E.rankFor(r, false)); ranks.add(E.rankFor(r, true)); }
   assert.deepEqual([...ranks].sort(), ['A', 'B', 'S', 'S+']);
 });
-test('opening: the first tap stays inside the first act', () => {
-  const worst = TRACKS.map((track) => {
-    let max = 0;
-    for (let seed = 1; seed <= PER_TRACK; seed++) {
-      const g = new Game(track, seed); g.sweep(Math.floor(g.rows / 2) * g.cols + Math.floor(g.cols / 2), false);
-      max = Math.max(max, g.progress);
+/** What a player sees after the first tap, worked out here from the open cells alone. */
+function firstLook(g) {
+  const { cols, rows } = g, open = [...g.open.keys()].filter((i) => g.open[i]);
+  const xs = open.map((i) => i % cols), ys = open.map((i) => Math.floor(i / cols));
+  const box = (Math.max(...xs) - Math.min(...xs) + 1) * (Math.max(...ys) - Math.min(...ys) + 1), marked = new Set(); let anchors = 0;
+  const closed = (i) => neighbours(cols, rows, i).filter((j) => !g.open[j]);
+  // Anchor: a number with exactly that many closed neighbours, so all of them are mines.
+  for (const i of open) if (g.number[i] && closed(i).length === g.number[i]) { anchors++; closed(i).forEach((j) => marked.add(j)); }
+  // Lead: with those mines marked, another number is already satisfied and frees a cell.
+  const freed = new Set(open.flatMap((i) => { const c = closed(i), rest = c.filter((j) => !marked.has(j)); return g.number[i] && c.length - rest.length === g.number[i] ? rest : []; }));
+  return { count: open.length, box, anchors, freed: [...freed] };
+}
+for (const [track, least] of TRACKS.map((t) => [t, { 9: 12, 12: 21, 15: 32 }[t.cols]])) {
+  const { cols, rows } = track, size = cols * rows, mid = Math.floor(rows / 2) * cols + Math.floor(cols / 2);
+  const spots = { centre: () => mid, corner: (k) => [0, cols - 1, size - cols, size - 1][k % 4], edge: (k) => [1 + k % (cols - 2), size - 2 - k % (cols - 2), cols * (1 + k % (rows - 2)), cols * (2 + k % (rows - 2)) - 1][k % 4], anywhere: (k) => (k * 7919 + 13) % size };
+  test(`${track.name}: ${cols}×${rows} first tap opens a ragged patch with a way in, everywhere on the board`, () => {
+    let min = size, max = 0, fill = 0, anchors = 99; const times = [];
+    for (const [spot, pick] of Object.entries(spots)) for (let k = 0; k < 150; k++) {
+      const seed = 50_000 + k * 104_729, first = pick(k), at = `${spot} ${first}, seed ${seed}`;
+      const g = new Game(track, seed); g.sweep(first, false);
+      times.push(Math.min(...[0, 1].map(() => { const again = new Game(track, seed), t0 = performance.now(); again.sweep(first, false); return performance.now() - t0; })));
+      const look = firstLook(g), cap = track.cols === 9 ? RULES.opening.stretch : RULES.opening.most;
+      assert.ok(look.count < look.box && look.count <= look.box * RULES.opening.fill, `solid block: ${at}`);
+      assert.ok(look.anchors >= 1, `no single-number start: ${at}`);
+      assert.ok(look.freed.length && look.freed.every((i) => !g.mine[i]), `the start leads nowhere: ${at}`);
+      assert.ok(look.count >= least && g.progress <= cap + 1e-9, `${look.count} cells: ${at}`);
+      assert.ok(solve(new Game(track, seed), first), `needs a guess: ${at}`);
+      min = Math.min(min, look.count); max = Math.max(max, look.count); fill = Math.max(fill, look.count / look.box); anchors = Math.min(anchors, look.anchors);
     }
-    assert.ok(max <= RULES.opening + 1e-9, `${track.id} opened ${max}`); return max.toFixed(2);
+    times.sort((a, b) => a - b); assert.ok(times.at(-1) < 50, `slowest ${times.at(-1)} ms`);
+    return `${times.length} boards, ${min}–${max} cells, fill ≤ ${fill.toFixed(2)}, anchors ≥ ${anchors}, p95 ${times[Math.floor(times.length * 0.95)].toFixed(1)} ms, max ${times.at(-1).toFixed(1)} ms`;
   });
-  return `worst ${worst.join(' / ')}`;
-});
+}
 test('acts: four acts at 0 / 25 / 55 / 82 %, FEVER always plays Act IV', () => {
   assert.deepEqual(ACT_AT, [0, 0.25, 0.55, 0.82]);
   for (const [p, act] of [[0, 0], [0.249, 0], [0.25, 1], [0.549, 1], [0.55, 2], [0.819, 2], [0.82, 3], [1, 3]]) assert.equal(actAt(p), act, `progress ${p}`);
@@ -206,10 +228,11 @@ test('character: hold states stay, moves pass, unknown states are refused', () =
 });
 // ---- performer: the drawing code gets a canvas that does nothing, all motion is the real thing ----
 const blank = new Proxy(() => blank, { get: (_, k) => (k === Symbol.toPrimitive ? () => 0 : blank), set: () => true });
-const performer = (reduced = false) => {
+const performer = (reduced = false, clips = true) => {
   globalThis.document ??= { createElement: () => ({ width: 0, height: 0, getContext: () => blank }) };
-  const names = ['idle_a', 'idle_b', 'strike_l', 'strike_r', 'flag_wink', 'fever', 'miss', 'victory', 'pet'];
+  const names = ['idle', 'strike_l', 'strike_r', 'flag_wink', 'fever', 'miss', 'victory', 'pet'];
   const c = new SlimeCharacter(Object.fromEntries(names.map((n) => [n, { width: 1024, height: 1024 }])));
+  if (clips) for (const [name, clip] of Object.entries(CLIPS)) c.adopt(name, { width: clip.cols * 512, height: Math.ceil(clip.frames / clip.cols) * 512 });
   c.reduced = reduced; c.setTrack(TRACKS[0]); c.layout({ x: 0, y: 80, w: 560, h: 640, floor: 690 });
   let t = 1000;
   /** Runs `ms` at 60 fps and 120 BPM, calling `each` after every frame. */
@@ -222,31 +245,44 @@ test('spring: settles on its target, overshoots when soft, survives a frozen tab
   assert.ok(top > 1.1 && peak < 1.02 && Math.abs(soft.x - 1) < 0.01); soft.kick(50); soft.step(0, 9); assert.ok(Number.isFinite(soft.x) && Math.abs(soft.x) < 10);
   return `overshoot ${Math.round(top * 100 - 100)}%`;
 });
-test('performer: hands off, she stands and breathes: one drawing, no hop, foot nailed down', () => {
-  const { run } = performer(), poses = new Set(), xs = [], ys = [], body = []; let drift = 0; run(2500);
-  run(6000, (c) => { poses.add(c.pose); const f = c.bend(0), h = c.bend(0.95); drift = Math.max(drift, Math.abs(f.x), Math.abs(f.y), Math.abs(c.up)); xs.push(h.x / c.size); ys.push(h.y / c.size); body.push(c.bend(0.5).x / c.size); }, 1);
+test('performer: hands off, the idle clip loops in place: no hop, foot nailed down', () => {
+  const { run } = performer(), frames = [], poses = new Set(), xs = [], ys = [], body = []; let drift = 0; run(2500);
+  run(6000, (c) => { poses.add(c.pose); if (frames.at(-1) !== c.frame) frames.push(c.frame); const f = c.bend(0), h = c.bend(0.95); drift = Math.max(drift, Math.abs(f.x), Math.abs(f.y), Math.abs(c.up)); xs.push(h.x / c.size); ys.push(h.y / c.size); body.push(c.bend(0.5).x / c.size); }, 1);
   const span = (l) => Math.max(...l) - Math.min(...l);
-  assert.deepEqual([...poses], ['idle_a']); assert.equal(drift, 0); assert.ok(span(body) < 0.003 && span(xs) < 0.018 && span(ys) < 0.018 && span(ys) > 0.004, [span(body), span(xs), span(ys)].join());
-  return `ears drift ${(span(xs) * 100).toFixed(1)}%, breath ${(span(ys) * 100).toFixed(1)}% of her height`;
+  assert.deepEqual([...poses], ['idle']); assert.equal(drift, 0);
+  assert.equal(new Set(frames).size, CLIPS.idle.frames); assert.ok(frames.every((f, i) => !i || f === (frames[i - 1] + 1) % CLIPS.idle.frames), 'every frame, in order'); assert.ok(span(body) < 0.003 && span(xs) < 0.018 && span(ys) < 0.018, [span(body), span(xs), span(ys)].join());
+  return `${frames.length} frames in 6 s, ears drift ${(span(xs) * 100).toFixed(1)}% of her height`;
 });
-test('performer: strikes last 260–340 ms, a big combo leaps, a scan winds up first', () => {
-  const { c, run, now } = performer();
-  const poses = (state, data) => { const seen = []; c.trigger(state, now(), data); run(1100, () => { if (seen.at(-1)?.[0] !== c.pose) seen.push([c.pose, 0]); seen.at(-1)[1] += 1000 / 60; }); return seen.filter(([p]) => !p.startsWith('idle')); };
-  for (const [state, pose] of [['STRIKE_LEFT', 'strike_l'], ['STRIKE_RIGHT', 'strike_r']]) { const s = poses(state); assert.equal(s.length, 1); assert.equal(s[0][0], pose); assert.ok(s[0][1] >= 260 && s[0][1] <= 340, `${s}`); }
+test('performer: strikes play all their frames in 800–880 ms, a big combo leaps, a scan winds up first', () => {
+  const { c, run, now } = performer(); let frames;
+  const poses = (state, data) => { const seen = []; frames = new Set(); c.trigger(state, now(), data); run(2600, () => { if (c.pose === seen[0]?.[0] || !seen.length) frames.add(c.frame); if (seen.at(-1)?.[0] !== c.pose) seen.push([c.pose, 0]); seen.at(-1)[1] += 1000 / 60; }); return seen.filter(([p]) => !p.startsWith('idle')); };
+  for (const [state, pose] of [['STRIKE_LEFT', 'strike_l'], ['STRIKE_RIGHT', 'strike_r']]) { const s = poses(state); assert.equal(s.length, 1); assert.equal(s[0][0], pose); assert.ok(s[0][1] >= 800 && s[0][1] <= 880, `${s}`); assert.equal(frames.size, CLIPS[pose].frames); }
   assert.deepEqual(poses('FLAG_WINK', { to: { x: 900, y: 200 } }).map((s) => s[0]), ['flag_wink']);
   assert.deepEqual(poses('COMBO_SMASH', { power: 0.8, side: 1, to: { x: 900, y: 200 } }).map((s) => s[0]), ['strike_r', 'fever']);
   assert.deepEqual(poses('COMBO_SMASH', { power: 0.1, side: 0, to: { x: 900, y: 200 } }).map((s) => s[0]), ['strike_l']);
   assert.deepEqual(poses('FEVER_SCAN_ULT', { area: { x: 600, y: 80, w: 600, h: 600 } }).map((s) => s[0]), ['strike_l', 'fever']);
 });
-test('performer: FEVER leaps, then calms down while the player thinks; miss and victory hold', () => {
+test('performer: rapid taps restart the strike from its first frame, left and right in turn', () => {
+  const { c, run, now } = performer();
+  for (let k = 0; k < 8; k++) { c.trigger(k % 2 ? 'STRIKE_RIGHT' : 'STRIKE_LEFT', now()); run(20); assert.equal(c.pose, k % 2 ? 'strike_r' : 'strike_l'); assert.equal(c.frame, 0); run(180); assert.ok(c.frame >= 2); }
+  run(900); assert.equal(c.pose, 'idle');
+});
+test('performer: a paused game slows the clip, the track sets its pace, stills cover a missing sheet', () => {
+  const steps = (set, clips) => { const { c, run } = performer(false, clips); set(c); let n = 0, last = c.frame; run(6000, () => { if (c.frame !== last) { n++; last = c.frame; } }); return n; };
+  const usual = steps(() => {}), slow = steps((c) => { c.paused = true; }), fast = steps((c) => c.setTrack(TRACKS[2])), first = steps((c) => c.setTrack(TRACKS[0]));
+  assert.ok(Math.abs(usual - 6 * 12 * TRACKS[0].bpm / 128) <= 2, usual); assert.ok(slow > 5 && slow < usual * 0.4, slow); assert.equal(Math.sign(fast - first), Math.sign(TRACKS[2].bpm - TRACKS[0].bpm));
+  assert.equal(steps(() => {}, false), 0);
+  return `${usual} frames in 6 s, ${slow} while paused`;
+});
+test('performer: the FEVER clip loops until FEVER ends; miss and victory hold', () => {
   const { c, run, now } = performer(), during = (state) => { c.trigger(state, now()); const seen = []; run(2600, () => { if (seen.at(-1) !== c.pose) seen.push(c.pose); }, 3); return seen.join(); };
-  assert.equal(during('FEVER_DANCE'), 'fever,idle_a'); assert.equal(during('MISS_RECOIL'), 'miss'); assert.equal(during('VICTORY_ENCORE'), 'victory');
+  assert.equal(during('FEVER_DANCE'), 'fever'); assert.equal(during('IDLE_GROOVE').split(',').at(-1), 'idle'); assert.equal(during('MISS_RECOIL'), 'miss'); assert.equal(during('VICTORY_ENCORE'), 'victory');
 });
 test('performer: head follows the pointer, ears trail the body, and it lets go again', () => {
   const at = (x, reduced) => { const { c, run } = performer(reduced); const now = performance.now; performance.now = () => 1000; c.look(x, 300); performance.now = now; run(900); return c; };
   const right = at(1200), left = at(-600), calm = at(1200, true);
   assert.ok(right.eyeX.x > 0.6 && left.eyeX.x < -0.6 && right.bend(0.8).x > left.bend(0.8).x + 10); assert.ok(calm.eyeX.x < right.eyeX.x * 0.5);
-  const { c, run } = performer(), body = [], ears = []; c.want = () => 'idle_a'; run(500); c.want = () => 'idle_b'; run(500, () => { body.push(c.body.x); ears.push(c.ears.x); });
+  const { c, run } = performer(false, false), body = [], ears = []; c.want = () => 'idle'; run(500); c.want = () => 'strike_l'; run(500, () => { body.push(c.body.x); ears.push(c.ears.x); });
   const half = (list) => list.findIndex((v) => v > (list[0] + list.at(-1)) / 2) * 1000 / 60, late = half(ears) - half(body); assert.ok(late >= 45 && late <= 120, late);
   return `ears ${Math.round(late)} ms late`;
 });

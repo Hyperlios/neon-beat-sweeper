@@ -171,6 +171,78 @@
       },
       "processing": "tools/prepare_sprites.py: premultiplied LANCZOS downscale, WebP quality 90 with lossless alpha",
       "status": "approved"
+    },
+    {
+      "id": "anim_idle",
+      "file": "assets/anim_idle.webp",
+      "use": "idle loop, 24 frames at about 12 fps, 6 columns",
+      "width": 3072,
+      "height": 2048,
+      "bytes": 838720,
+      "sha256": "036e30d7e3e05ea6ea298bff7ab149da8b29e503532504db21ebdb30991ff9fe",
+      "origin": {
+        "type": "ai-generated",
+        "generator": "Jimeng Seedance 1.0 Fast (image to video)",
+        "based_on": "slime_b_idle_a.png, placed on a green screen as the start frame",
+        "source_file": "01_idle_seedance10fast.mp4",
+        "source_sha256": "16e856c3a42b60c96e21531a5505b7e12bc013375e123baa2187ac06a83b9d83"
+      },
+      "processing": "tools/build_anim.py: green key, despill, one scale and foot point for all clips, 512 px cells, WebP quality 86",
+      "status": "approved"
+    },
+    {
+      "id": "anim_strike_l",
+      "file": "assets/anim_strike_l.webp",
+      "use": "safe reveal, left fist wave, 16 frames in 0.84 s, 4 columns",
+      "width": 2048,
+      "height": 2048,
+      "bytes": 760360,
+      "sha256": "1aec309ffc3deb7fe05c1f193fa3d464f3c00df78f31fee3ec9166d931f6b519",
+      "origin": {
+        "type": "ai-generated",
+        "generator": "Jimeng Seedance 1.0 Fast (image to video)",
+        "based_on": "slime_b_strike_l.png, placed on a green screen as the start frame",
+        "source_file": "02_strike_l_seedance10fast.mp4",
+        "source_sha256": "b2709854ef6f96484eb715b6a605bda74a91e80b94fe5609830aea56af292bcb"
+      },
+      "processing": "tools/build_anim.py: green key, despill, one scale and foot point for all clips, 512 px cells, WebP quality 86",
+      "status": "approved"
+    },
+    {
+      "id": "anim_strike_r",
+      "file": "assets/anim_strike_r.webp",
+      "use": "safe reveal, right fist wave, 14 frames in 0.82 s, 4 columns",
+      "width": 2048,
+      "height": 2048,
+      "bytes": 539298,
+      "sha256": "0d8842f2da80c8043bf1d50c7fff9171501c06412be8989838fcfb70fa087fee",
+      "origin": {
+        "type": "ai-generated",
+        "generator": "Jimeng Seedance 1.0 Fast (image to video)",
+        "based_on": "slime_b_strike_r.png, placed on a green screen as the start frame",
+        "source_file": "03_strike_r_seedance10fast.mp4",
+        "source_sha256": "546db06b3167a8d3d873bd9bdd62f0ee385cc545301fe03503adf46a5ad415b5"
+      },
+      "processing": "tools/build_anim.py: green key, despill, one scale and foot point for all clips, 512 px cells, WebP quality 86",
+      "status": "approved"
+    },
+    {
+      "id": "anim_fever",
+      "file": "assets/anim_fever.webp",
+      "use": "FEVER loop, 22 frames at 12 fps, 6 columns",
+      "width": 3072,
+      "height": 2048,
+      "bytes": 951146,
+      "sha256": "c823f360308923f52154305f76c72b417e914d3f1838959c6f7f300540b50883",
+      "origin": {
+        "type": "ai-generated",
+        "generator": "Jimeng Seedance 1.0 Fast (image to video)",
+        "based_on": "slime_b_fever.png, placed on a green screen as the start frame",
+        "source_file": "04_fever_seedance10fast.mp4",
+        "source_sha256": "d3930a39724b1636cd9a590b04618b90d6a22867f969fb6466fe8ce2782e2826"
+      },
+      "processing": "tools/build_anim.py: green key, despill, one scale and foot point for all clips, 512 px cells, WebP quality 86",
+      "status": "approved"
     }
   ],
   "generated_in_code": [

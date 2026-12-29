@@ -9,7 +9,7 @@ export const TRACKS = [
     colors: ['#FFD13B', '#FF2E63', '#8E5BFF'], bg: ['#3A0B3C', '#160B2E'] },
 ];
 
-export const RULES = { cell: 10, perNumber: 5, onBeat: 50, lockBonus: 30, pureBonus: 1000, timeBonus: 10, beatWindow: 0.17, maxAttempts: 2000, opening: 0.24, openingTries: 1500 };
+export const RULES = { cell: 10, perNumber: 5, onBeat: 50, lockBonus: 30, pureBonus: 1000, timeBonus: 10, beatWindow: 0.17, maxAttempts: 4000, opening: { least: 0.165, most: 0.249, fill: 0.85, anchors: 2, settle: 1000, stretch: 0.3, ring: 5 } };
 
 export function makeRng(seed) {
   let a = seed >>> 0;
@@ -147,28 +147,69 @@ export function boardValue(cols, rows, number) {
   return value;
 }
 
+/**
+ * What the first tap shows. `anchors` are opened numbers with exactly as many closed neighbours as
+ * their number says: all of those are mines, at a glance. `leads` tells whether marking them makes at
+ * least one closed cell safe by looking at a single number again. `faults` is 0 for a good start.
+ */
+export function opening(cols, rows, mines, number, first) {
+  const near = neighbours(cols, rows), rule = RULES.opening, safe = cols * rows - mines;
+  const cells = flood(near, number, () => false, [first]), shown = new Uint8Array(cols * rows);
+  let left = cols, right = 0, top = rows, bottom = 0;
+  for (const { i } of cells) {
+    const x = i % cols, y = (i - x) / cols;
+    shown[i] = 1;
+    left = Math.min(left, x); right = Math.max(right, x); top = Math.min(top, y); bottom = Math.max(bottom, y);
+  }
+  const box = (right - left + 1) * (bottom - top + 1), sure = new Set();
+  let anchors = 0;
+  for (const { i } of cells) if (number[i]) {
+    const closed = near[i].filter((j) => !shown[j]);
+    if (closed.length === number[i]) { anchors++; for (const j of closed) sure.add(j); }
+  }
+  const leads = cells.some(({ i }) => {
+    if (!number[i]) return false;
+    const closed = near[i].filter((j) => !shown[j]), known = closed.filter((j) => sure.has(j)).length;
+    return known === number[i] && closed.length > known;
+  });
+  const share = cells.length / safe;
+  // A solid rectangle or no anchor is the worst that can happen; size only ranks what is left.
+  const faults = (cells.length === box ? 100 : cells.length > box * rule.fill ? 10 : 0)
+    + (anchors ? Math.max(0, rule.anchors - anchors) * 5 : 100) + (leads ? 0 : 20)
+    + (share < rule.least ? 6 + (rule.least - share) * 10 : share > rule.stretch ? 6 + (share - rule.stretch) * 10 : share > rule.most ? 3 : 0);
+  return { count: cells.length, box, anchors, leads, faults };
+}
+
 export function generate({ cols, rows, mines }, first, rng) {
   const near = neighbours(cols, rows);
   const clear = new Set([first, ...near[first]]);
   const pool = [];
   for (let i = 0; i < cols * rows; i++) if (!clear.has(i)) pool.push(i);
-  let mine, number, attempts = 0, solved = false;
-  while (!solved && attempts < RULES.maxAttempts) {
+  // The cells two steps away from the tap. A good opening nearly always ends at a star or two in there,
+  // so dealing those first finds one many times sooner than waiting for chance.
+  const ring = pool.filter((i) => Math.max(Math.abs((i % cols) - (first % cols)), Math.abs(Math.floor(i / cols) - Math.floor(first / cols))) === 2);
+  const seeded = Math.floor(ring.length / RULES.opening.ring);
+  let best = null, attempts = 0;
+  while (attempts < RULES.maxAttempts) {
     attempts++;
-    mine = new Uint8Array(cols * rows);
+    const mine = new Uint8Array(cols * rows);
     for (let k = 0; k < mines; k++) {
-      const r = k + Math.floor(rng() * (pool.length - k));
+      const r = k < seeded ? Math.max(k, pool.indexOf(ring[Math.floor(rng() * ring.length)])) : k + Math.floor(rng() * (pool.length - k));
       [pool[k], pool[r]] = [pool[r], pool[k]];
       mine[pool[k]] = 1;
     }
-    number = numbersFor(cols, rows, mine);
-    // A first tap that clears half the board would skip a whole act of the show, so deal again.
-    // Only a preference: a provable board matters more, so it lapses if the search runs long.
-    const opening = flood(near, number, () => false, [first]).length / (cols * rows - mines);
-    if (opening > RULES.opening && attempts <= RULES.openingTries) continue;
-    solved = solvable(cols, rows, mines, number, first);
+    const number = numbersFor(cols, rows, mine);
+    // The first tap has to hand the player a place to start reasoning, so its shape is judged before
+    // the (much slower) proof. The nearest miss that can be proved is kept in case none is perfect.
+    const { faults } = opening(cols, rows, mines, number, first);
+    if (best?.solved && faults >= best.faults) { if (attempts >= RULES.opening.settle && best.faults <= 5) break; continue; }
+    const solved = solvable(cols, rows, mines, number, first);
+    if (solved || !best) best = { mine, number, solved, faults };
+    // One anchor instead of two, or a slightly larger opening, is still a start: settle for either when
+    // the perfect deal is slow to come (dead centre of the small board, mostly).
+    if (best.solved && best.faults <= (attempts < RULES.opening.settle ? 0 : 5)) break;
   }
-  return { mine, number, attempts, solved };
+  return { mine: best.mine, number: best.number, attempts, solved: best.solved, faults: best.faults };
 }
 
 export class Game {

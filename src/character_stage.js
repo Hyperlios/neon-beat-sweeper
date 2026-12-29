@@ -5,17 +5,17 @@
 // import in main.js. A Live2D, VRM or other WebGL character renders to its own canvas and copies that canvas
 // inside `draw`, so nothing else in the game needs to know.
 //
-// Motion belongs to the player. A performer acts when a state is reported and then settles; between two actions it
-// stands still and breathes. `beat`, `phase` and `pulse` are for light and small particles, not for moving the body.
+// Motion belongs to the player. A performer acts when a state is reported and then settles back into its idle.
+// `beat`, `phase` and `pulse` are for light and small particles, not for moving the body.
 
 /** `hold` states stay until another hold state replaces them. The others are short moves on top of the current hold. */
 export const STATES = Object.freeze({
-  IDLE_GROOVE: 'hold', // at rest: one pose, one place, slow breathing
+  IDLE_GROOVE: 'hold', // at rest: a quiet loop in one place
   STRIKE_LEFT: 'move', // a small reveal; the 1st, 3rd, 5th… safe reveal of a run
   STRIKE_RIGHT: 'move', // the same for every second one
   COMBO_SMASH: 'move', // five or more tiles in one go, detail: { power 0..1, side 0 | 1, to }
   FLAG_WINK: 'move', // a mine was locked, detail.to: { x, y } of its tile
-  FEVER_DANCE: 'hold', // the FEVER meter is full: a leap while the player keeps going, calm and glowing when they stop to think
+  FEVER_DANCE: 'hold', // the FEVER meter is full: one leap, then a dance that goes on until FEVER ends
   FEVER_SCAN_ULT: 'move', // FEVER SCAN was fired, detail.area: { x, y, w, h } of the board
   MISS_RECOIL: 'hold', // a mine went off: one recoil, then still
   VICTORY_ENCORE: 'hold', // the board is clear: one cheer, then calm
@@ -29,6 +29,7 @@ export class CharacterStage {
     this.hold = 'IDLE_GROOVE'; // current hold state
     this.last = 'IDLE_GROOVE'; // last state reported, hold or move
     this.reduced = false; // the player asked for less motion
+    this.paused = false; // a dialog is open and the game stands still
     this.box = { x: 0, y: 0, w: 1, h: 1, floor: 1 };
   }
 

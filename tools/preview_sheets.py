@@ -11,7 +11,7 @@ from pathlib import Path
 from PIL import Image
 
 shots, out = Path(sys.argv[1]), Path(__file__).resolve().parent.parent / 'assets' / 'previews'
-POSES = ['idle_a', 'idle_b', 'strike_l', 'strike_r', 'flag_wink', 'fever', 'miss', 'victory']
+POSES = ['idle', 'strike_l', 'strike_r', 'flag_wink', 'fever', 'fever_loop', 'miss', 'victory']
 GAP, INK = 12, (12, 6, 28)
 
 
