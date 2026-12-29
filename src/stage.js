@@ -29,7 +29,7 @@ export class Stage {
 
   /** slot: character area, edge: where the calm board side starts. All CSS pixels relative to the viewport. */
   layout({ w, h, slot, wide, hero = false, edge }) {
-    this.hero = hero; // phones: a big half-figure cropped by the stage
+    this.hero = hero; // phones: the stage is a slim band and she fills its height, feet included
     this.w = w; this.h = h; this.slot = slot; this.wide = wide; this.edge = edge;
     this.dpr = Math.min(2, globalThis.devicePixelRatio || 1);
     for (const c of [this.back, this.fx]) {
@@ -67,7 +67,7 @@ export class Stage {
   get heart() { const s = this.slot; return { x: s.x + s.w / 2, y: s.y + s.h * 0.48 }; }
 
   // `back` puts the effect behind the performer, so a cheer from the chest never hides the face.
-  /** A slime star thrown by the performer; it hits the tile FLIGHT ms later. */
+  /** A slime star thrown by the performer; it hits the tile FLIGHT ms later. It leaves the hand WINDUP ms in, at the burst of the strike. */
   arc(t, to, power = 0) {
     if (this.reduced) return;
     // Several quick moves in one frame would stack identical stars.
@@ -99,15 +99,16 @@ export class Stage {
   }
 
   drawArcs(g, t) {
-    const TAIL = 110;
+    const TAIL = 150, WINDUP = 50, AIR = FLIGHT - WINDUP;
     this.arcs = this.arcs.filter((a) => t - a.t < FLIGHT + TAIL);
     for (const a of this.arcs) {
+      if (t - a.t < WINDUP) continue;
       // Taken now, not when it was thrown: by this frame the performer is in the striking pose.
       if (!a.from) { const h = this.character.hand(); a.from = { x: h.x, y: h.y }; }
       const { from, to } = a, span = Math.hypot(to.x - from.x, to.y - from.y);
       const mid = { x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 - (this.wide ? 0.24 : -0.02) * span }, side = this.wide ? 0 : a.side * span * 0.22;
       const at = (k) => ({ x: (1 - k) ** 2 * from.x + 2 * k * (1 - k) * (mid.x + side) + k * k * to.x, y: (1 - k) ** 2 * from.y + 2 * k * (1 - k) * mid.y + k * k * to.y });
-      const head = clamp((t - a.t) / FLIGHT), tail = clamp((t - a.t - TAIL) / FLIGHT), size = (this.wide ? 13 : 9) * (1 + a.power * 0.5);
+      const head = clamp((t - a.t - WINDUP) / AIR), tail = clamp((t - a.t - TAIL) / FLIGHT), size = (this.wide ? 13 : 9) * (1 + a.power * 0.5);
       if (head > tail) for (const [color, fat, alpha] of [['#FF4FC3', 1.5, 0.35], ['#35F3FF', 0.95, 0.85], ['#FFFFFF', 0.4, 1]]) {
         const left = [], right = [], steps = 14;
         for (let i = 0; i <= steps; i++) {
@@ -252,21 +253,16 @@ export class Stage {
     }
     g.save();
     if (this.hero) { g.beginPath(); this.slab(g); g.clip(); }
-    else this.drawDisc(g, slot.x + slot.w / 2, this.floor(), pulse, beat);
+    this.drawDisc(g, slot.x + slot.w / 2, this.floor(), pulse, beat);
     const frame = { t, dt, beat, phase, pulse, fever: this.fever, energy, act: this.world.at };
     this.rings = this.rings.filter((r) => t - r.t < r.life); this.parts = this.parts.filter((p) => t - p.t < p.life);
     this.drawRings(g, t, true); this.drawParts(g, t, true);
     this.character.draw(g, frame);
-    if (this.hero) { // she fades out behind the FEVER bar instead of being cut by it
-      const end = slot.y + slot.h, shade = g.createLinearGradient(0, end - 46, 0, end - 14);
-      shade.addColorStop(0, rgba(INK, 0)); shade.addColorStop(1, rgba(INK, 0.92));
-      g.fillStyle = shade; g.fillRect(slot.x - 60, end - 46, slot.w + 120, 140);
-    }
     g.restore();
     this.drawFx(t, frame);
   }
 
-  floor() { return this.slot.y + this.slot.h * (this.hero ? 1.32 : 0.9); }
+  floor() { return this.slot.y + (this.hero ? this.slot.h - 38 : this.slot.h * 0.9); } // on phones just above the FEVER bar
 
   // Star-shaped light platform seen at a low angle.
   drawDisc(g, cx, y, pulse, beat) {
@@ -333,7 +329,7 @@ export class Stage {
     if (this.aura) this.drawRim(g, t);
     this.drawRings(g, t, false);
     if (this.cracks) this.drawCracks(g, t);
-    if (this.character.reaching && !this.hero) this.character.drawFront(g, frame);
+    if (this.character.reaching) this.character.drawFront(g, frame);
     if (this.arcs.length) this.drawArcs(g, t);
     if (this.orbs.length) this.drawOrbs(g, t);
 

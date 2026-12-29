@@ -1,9 +1,9 @@
 // The sunglasses note that floats beside the performer. It has its own path and its own moods: a slow float beside
 // her, circles while FEVER is being played, a sprint for a combo.
-import { INK, clamp, lerp, outCubic, surface } from './gfx.js';
+import { INK, RAINBOW, clamp, lerp, outCubic, surface } from './gfx.js';
 import { Spring } from './spring.js';
 
-const TRAIL = 16;
+const TRAIL = 30;
 
 export class Pet {
   constructor(art) {
@@ -30,7 +30,7 @@ export class Pet {
     const h = this.home, calm = reduced ? 0.3 : 1;
     this.squash.step(0, dt);
     this.path += dt * 1.35 * (reduced ? 0.5 : 1); // up and down in 4.7 s
-    this.turn += dt * (reduced ? 0.8 : 4.6);
+    this.turn += dt * (reduced ? 0.8 : 6.4);
     this.orbit += ((mood === 'fever' ? 1 : 0) - this.orbit) * Math.min(1, dt * 4.5);
     if (mood === 'miss' && this.upset < 0.02) this.shock = 1;
     this.shock = Math.max(0, this.shock - dt * 1.4);
@@ -69,20 +69,25 @@ export class Pet {
 
   draw(g, { colors, act, pulse }) {
     const { size } = this.home, c3 = colors[2], s = this.squash.x;
-    // Two-colour ribbon while it sprints or circles.
+    // Two-colour ribbon while it sprints, a long rainbow while it circles.
     const ribbon = this.dash ? 1 : this.orbit, now = this.trail[0]?.t || 0;
     if (ribbon > 0.1) {
-      g.lineCap = 'round';
-      for (const [color, off, wide] of [[INK, 0, 0.26], ['#FF4FC3', -0.06, 0.13], ['#35F3FF', 0.06, 0.13]]) {
-        g.strokeStyle = color;
-        for (let i = 1; i < this.trail.length; i++) {
-          const a = this.trail[i - 1], b = this.trail[i], k = 1 - (now - b.t) / 230;
-          if (k <= 0) break;
-          g.globalAlpha = k * ribbon * (color === INK ? 0.4 : 0.95); g.lineWidth = size * wide * k;
-          g.beginPath(); g.moveTo(a.x, a.y + off * size); g.lineTo(b.x, b.y + off * size); g.stroke();
-        }
+      const long = this.orbit > 0.3 && !this.dash, life = long ? 420 : 230;
+      const bands = long ? [[INK, 0, 0.58], ...RAINBOW.map((color, i) => [color, (i - 3) * 0.07, 0.076])] : [[INK, 0, 0.3], ['#FF4FC3', -0.06, 0.12], ['#35F3FF', 0.06, 0.12]];
+      const path = this.trail.map((p, i) => {
+        const q = this.trail[Math.max(0, i - 1)], r = this.trail[Math.min(this.trail.length - 1, i + 1)], len = Math.hypot(r.x - q.x, r.y - q.y) || 1, way = r.x < q.x ? -1 : 1;
+        // A circling ribbon stands upright like a band around her, a sprint lies along its own path.
+        return { x: p.x, y: p.y, nx: long ? 0 : (q.y - r.y) * way / len, ny: long ? 1 : (r.x - q.x) * way / len, k: clamp(1 - (now - p.t) / life) };
+      }).filter((p) => p.k > 0);
+      // One shape per colour, tapering to its tail, so nothing overlaps and beads.
+      for (const [color, off, wide] of bands) {
+        g.fillStyle = color; g.globalAlpha = ribbon * (color === INK ? 0.42 : 0.92); g.beginPath();
+        const edge = (p, o) => { const d = o * size * Math.sqrt(p.k); g.lineTo(p.x + p.nx * d, p.y + p.ny * d); };
+        for (const p of path) edge(p, off - wide / 2);
+        for (let i = path.length - 1; i >= 0; i--) edge(path[i], off + wide / 2);
+        g.fill();
       }
-      g.globalAlpha = 1; g.lineCap = 'butt';
+      g.globalAlpha = 1;
     }
     // From Act III on it leaves note-shaped echoes.
     const echo = clamp(act - 1.3);

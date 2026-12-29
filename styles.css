@@ -212,7 +212,7 @@ kbd { font: 600 12px/1 var(--display); padding: 3px 7px; border-radius: 5px; bac
 
   /* The stage: she fills it, everything else floats over its corners and its lower edge. */
   main { gap: 6px; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); }
-  .stage { display: block; height: clamp(max(150px, 26dvh), calc(100dvh - 100vw + 6px - var(--bar) - var(--thumb) - var(--top) - var(--bottom)), max(245px, 29dvh)); }
+  .stage { display: block; height: clamp(max(150px, 26dvh), calc(100dvh - 100vw + 6px - var(--bar) - var(--thumb) - var(--top) - var(--bottom)), max(292px, 35dvh)); }
   .slot { position: absolute; inset: 0; }
   .score { position: absolute; left: 0; top: 4px; min-width: 0; padding: 5px 13px 5px 10px; border-radius: 9px; background: rgb(20 7 47 / .86); box-shadow: none; }
   .score .label { display: none; }
@@ -223,14 +223,15 @@ kbd { font: 600 12px/1 var(--display); padding: 3px 7px; border-radius: 5px; bac
   .fever { position: absolute; left: 0; right: 0; bottom: 3px; grid-template-columns: minmax(0, 1fr); gap: 4px; }
   .fever-bar { height: 21px; border-width: 3px; border-radius: 7px; }
   .fever-bar span { font-size: 13px; }
-  .layers { max-width: none; gap: 3px; }
+  .layers { position: absolute; left: 0; bottom: 100%; margin-bottom: 5px; width: 58px; max-width: none; display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; }
   .layer { position: relative; isolation: isolate; font-size: 11px; line-height: 15px; }
   .layer::before { position: absolute; z-index: -1; inset: 0; height: auto; background: rgb(20 7 47 / .86); }
   .layer.on { color: var(--ink); font-weight: 700; }
-  .zoom { position: absolute; right: 5px; bottom: 48px; min-height: 40px; }
+  .zoom { position: absolute; right: 5px; bottom: 32px; min-height: 40px; }
   .btn { padding: 8px 14px; font-size: 16px; }
   .broken { bottom: 0; grid-auto-flow: column; justify-content: center; align-items: center; gap: 18px; }
-  .broken-title { font-size: 25px; padding: 8px 16px 8px 13px; border-width: 4px; box-shadow: 4px 5px 0 var(--ink); rotate: -3deg; }
+  .broken-title { font-size: 22px; padding: 3px 14px 3px 11px; border-width: 3px; box-shadow: 3px 3px 0 var(--ink); rotate: -1.5deg; }
+  .broken .btn { min-height: 40px; padding: 4px 14px; }
   .broken:not([hidden]) ~ .fever, .broken:not([hidden]) ~ .zoom { visibility: hidden; }
 
   .play { gap: 6px; grid-template-rows: minmax(0, 1fr) var(--thumb); }
