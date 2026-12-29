@@ -147,6 +147,10 @@ async function session(track, mobile) {
     await writeFile(join(root, file), png);
     console.log(JSON.stringify({ file, url, moves, first, opened, flags: flags.size, progress, inks, ...ui }));
   }
+  const waitForCover = () => page.until(() => {
+    const result = document.querySelector('#result');
+    return !result.hidden && result.style.opacity === '1';
+  });
   async function photo(id) {
     await save(id);
     if (variants) for (const v of ['-b','-c']) { await sleep(520); await save(id,v); }
@@ -167,7 +171,15 @@ async function session(track, mobile) {
     let feverTaken = false;
     for (let attempt = 1; attempt <= 7; attempt++) {
       if (attempt > 1) {
-        await press('#retry');
+        // A flood can finish the board before the desired act. During the
+        // four-bar finale the in-game Retry button no longer takes input.
+        if (progress === 1) {
+          await waitForCover();
+          await press('#again');
+        } else await press('#retry');
+        await page.until(() => document.querySelector('#result').hidden &&
+          !document.querySelector('#app').classList.contains('ending') &&
+          !document.querySelectorAll('#layers .on').length);
         flags.clear(); first = opened = moves = progress = 0; feverTaken = false;
       }
       await move(Math.floor(cols/2) * (cols+1)); await read();
@@ -188,7 +200,7 @@ async function session(track, mobile) {
         }
       }
       if (progress < (target < .75 ? .75 : 1) && progress >= target && (!candy || feverTaken)) break;
-      console.log(label + ' skipped photo range, replaying from the retry button');
+      console.log(label + ' skipped photo range, replaying via ' + (progress === 1 ? 'the cover' : 'retry'));
       if (attempt === 7) throw new Error('Could not obtain the right act');
     }
     const act = target < .75 ? 3 : 4;
@@ -215,7 +227,7 @@ async function session(track, mobile) {
         await read();
       }
       assert.equal(progress, 1);
-      await page.until(() => !document.querySelector('#result').hidden && document.querySelector('#result').style.opacity === '1');
+      await waitForCover();
       await sleep(500); await save(6);
     }
     assert.deepEqual(page.problems, []);
