@@ -5,8 +5,7 @@ import * as E from '../src/engine.js';
 import { STRINGS } from '../src/i18n.js';
 import { World, ACT_AT, actAt, wakeAt } from '../src/world.js';
 import { CharacterStage, STATES } from '../src/character_stage.js';
-import { RigCharacter } from '../src/character_rig.js';
-import { Rig, LIMITS } from '../src/rig.js';
+import { SlimeCharacter } from '../src/character_slime.js';
 import { Spring } from '../src/spring.js';
 
 const { TRACKS, RULES, Game, deduce } = E;
@@ -207,121 +206,53 @@ test('character: hold states stay, moves pass, unknown states are refused', () =
 });
 // ---- performer: the drawing code gets a canvas that does nothing, all motion is the real thing ----
 const blank = new Proxy(() => blank, { get: (_, k) => (k === Symbol.toPrimitive ? () => 0 : blank), set: () => true });
-const readJSON = (path) => JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'));
-const RIG = readJSON('../assets/art/rig/rig_manifest.json');
-const rig = new Rig(RIG, { width: RIG.atlas_size[0], height: RIG.atlas_size[1] });
 const performer = (reduced = false) => {
   globalThis.document ??= { createElement: () => ({ width: 0, height: 0, getContext: () => blank }) };
-  const c = new RigCharacter(rig, { width: 1024, height: 1024 });
+  const names = ['idle_a', 'idle_b', 'strike_l', 'strike_r', 'flag_wink', 'fever', 'miss', 'victory', 'pet'];
+  const c = new SlimeCharacter(Object.fromEntries(names.map((n) => [n, { width: 1024, height: 1024 }])));
   c.reduced = reduced; c.setTrack(TRACKS[0]); c.layout({ x: 0, y: 80, w: 560, h: 640, floor: 690 });
-  let t = 1000; c.reset(t);
+  let t = 1000;
   /** Runs `ms` at 60 fps and 120 BPM, calling `each` after every frame. */
-  const run = (ms, each = () => {}, act = 0) => { for (const end = t + ms; t < end; t += 1000 / 60) { c.tick({ t, dt: 1 / 60, beat: t / 500, phase: (t / 500) % 1, fever: c.hold === 'FEVER_DANCE', act }); each(c, t); } return c; };
+  const run = (ms, each = () => {}, act = 0) => { for (const end = t + ms; t < end; t += 1000 / 60) { c.tick({ t, dt: 1 / 60, beat: t / 500, phase: (t / 500) % 1, act }); each(c, t); } return c; };
   return { c, run, now: () => t };
 };
-const spread = (list) => Math.max(...list) - Math.min(...list);
-/** Films every joint for `ms`: { joint: { span, step } } in degrees; step is the largest change between two frames. */
-const film = ({ run }, ms, act) => {
-  const seen = {}; run(ms, (c) => { for (const [k, v] of Object.entries(c.joints)) (seen[k] ??= []).push(v); }, act);
-  return Object.fromEntries(Object.entries(seen).map(([k, l]) => [k, { span: spread(l), step: Math.max(...l.slice(1).map((v, i) => Math.abs(v - l[i]))) }]));
-};
-const inside = (joints, tag) => { for (const [k, v] of Object.entries(joints)) assert.ok(v >= LIMITS[k][0] - 0.01 && v <= LIMITS[k][1] + 0.01, `${tag}: ${k} at ${v.toFixed(1)}`); };
 test('spring: settles on its target, overshoots when soft, survives a frozen tab', () => {
   const soft = new Spring(14, 0.3), hard = new Spring(14, 1); let top = 0, peak = 0;
   for (let i = 0; i < 240; i++) { top = Math.max(top, soft.step(1, 1 / 60)); peak = Math.max(peak, hard.step(1, 1 / 60)); }
   assert.ok(top > 1.1 && peak < 1.02 && Math.abs(soft.x - 1) < 0.01); soft.kick(50); soft.step(0, 9); assert.ok(Number.isFinite(soft.x) && Math.abs(soft.x) < 10);
   return `overshoot ${Math.round(top * 100 - 100)}%`;
 });
-test('rig: every part has its own rectangle in the atlas, a valid parent and a safe range', () => {
-  const { nodes, atlas_size: [W, H] } = RIG, names = Object.keys(nodes); assert.ok(names.length >= 20, names.length);
-  for (const [i, name] of names.entries()) {
-    const { parent, atlas: [x, y, w, h] } = nodes[name]; assert.ok(x >= 0 && y >= 0 && x + w <= W && y + h <= H, name); assert.ok(!parent || nodes[parent], name);
-    for (const other of names.slice(i + 1)) { const [a, b, c, d] = nodes[other].atlas; assert.ok(x + w <= a || a + c <= x || y + h <= b || b + d <= y, `${name} overlaps ${other}`); }
-  }
-  for (const name of Object.keys(LIMITS)) assert.ok(nodes[name], name);
-  return `${names.length} parts in ${W}×${H}`;
+test('performer: hands off, she stands and breathes: one drawing, no hop, foot nailed down', () => {
+  const { run } = performer(), poses = new Set(), xs = [], ys = [], body = []; let drift = 0; run(2500);
+  run(6000, (c) => { poses.add(c.pose); const f = c.bend(0), h = c.bend(0.95); drift = Math.max(drift, Math.abs(f.x), Math.abs(f.y), Math.abs(c.up)); xs.push(h.x / c.size); ys.push(h.y / c.size); body.push(c.bend(0.5).x / c.size); }, 1);
+  const span = (l) => Math.max(...l) - Math.min(...l);
+  assert.deepEqual([...poses], ['idle_a']); assert.equal(drift, 0); assert.ok(span(body) < 0.003 && span(xs) < 0.018 && span(ys) < 0.018 && span(ys) > 0.004, [span(body), span(xs), span(ys)].join());
+  return `ears drift ${(span(xs) * 100).toFixed(1)}%, breath ${(span(ys) * 100).toFixed(1)}% of her height`;
 });
-test('rig: joints land exactly where assemble.py puts them', () => {
-  let worst = 0, count = 0;
-  for (const [pose, { angles, joints }] of Object.entries(readJSON('./fixtures/assemble_poses.json'))) {
-    const w = rig.world(angles);
-    for (const [name, [x, y, a]] of Object.entries(joints)) { const off = Math.max(Math.abs(w[name].x - x), Math.abs(w[name].y - y), Math.abs(w[name].a - a)); assert.ok(off < 1e-6, `${pose} ${name} is off by ${off}`); worst = Math.max(worst, off); count++; }
-  }
-  assert.ok(count >= 60); return `${count} joints, worst ${worst.toExponential(1)} px`;
+test('performer: strikes last 260–340 ms, a big combo leaps, a scan winds up first', () => {
+  const { c, run, now } = performer();
+  const poses = (state, data) => { const seen = []; c.trigger(state, now(), data); run(1100, () => { if (seen.at(-1)?.[0] !== c.pose) seen.push([c.pose, 0]); seen.at(-1)[1] += 1000 / 60; }); return seen.filter(([p]) => !p.startsWith('idle')); };
+  for (const [state, pose] of [['STRIKE_LEFT', 'strike_l'], ['STRIKE_RIGHT', 'strike_r']]) { const s = poses(state); assert.equal(s.length, 1); assert.equal(s[0][0], pose); assert.ok(s[0][1] >= 260 && s[0][1] <= 340, `${s}`); }
+  assert.deepEqual(poses('FLAG_WINK', { to: { x: 900, y: 200 } }).map((s) => s[0]), ['flag_wink']);
+  assert.deepEqual(poses('COMBO_SMASH', { power: 0.8, side: 1, to: { x: 900, y: 200 } }).map((s) => s[0]), ['strike_r', 'fever']);
+  assert.deepEqual(poses('COMBO_SMASH', { power: 0.1, side: 0, to: { x: 900, y: 200 } }).map((s) => s[0]), ['strike_l']);
+  assert.deepEqual(poses('FEVER_SCAN_ULT', { area: { x: 600, y: 80, w: 600, h: 600 } }).map((s) => s[0]), ['strike_l', 'fever']);
 });
-test('rig: GROOVE never stands still, never jumps, and grows over the four acts', () => {
-  const swing = [];
-  for (const act of [0, 1, 2, 3]) {
-    const p = performer(); p.run(2500, undefined, act); const seen = film(p, 1500, act);
-    for (const k of ['torso', 'arm_right', 'arm_left', 'leg_right', 'leg_left', 'head_base', 'ear_left', 'ear_right']) { assert.ok(seen[k].span > 1.5, `act ${act + 1}: ${k} only moves ${seen[k].span}`); assert.ok(seen[k].step < 5, `act ${act + 1}: ${k} jumps ${seen[k].step}`); }
-    swing.push(seen.arm_right.span + seen.arm_left.span);
-  }
-  assert.ok(swing[3] > swing[0] * 1.15 && swing.every((v, i) => !i || v > swing[i - 1] - 1), swing.join());
-  return `arms swing ${swing.map((v) => Math.round(v / 2)).join('° → ')}°`;
+test('performer: FEVER leaps, then calms down while the player thinks; miss and victory hold', () => {
+  const { c, run, now } = performer(), during = (state) => { c.trigger(state, now()); const seen = []; run(2600, () => { if (seen.at(-1) !== c.pose) seen.push(c.pose); }, 3); return seen.join(); };
+  assert.equal(during('FEVER_DANCE'), 'fever,idle_a'); assert.equal(during('MISS_RECOIL'), 'miss'); assert.equal(during('VICTORY_ENCORE'), 'victory');
 });
-const HOLDS = ['IDLE_GROOVE', 'THINKING', 'TENSION', 'FEVER_DANCE', 'MISS_RECOIL', 'VICTORY_ENCORE'], MOVES = ['STRIKE_RIGHT', 'STRIKE_LEFT', 'FLAG_WINK', 'COMBO_SMASH', 'FEVER_SCAN_ULT'];
-const AT = { to: { x: 900, y: 300 }, area: { x: 600, y: 80, w: 600, h: 600 }, power: 0.8, side: 1 };
-test('rig: every state and move, in any order, keeps all joints inside the safe ranges', () => {
-  const wide = {}, watch = (tag) => (c) => { inside(c.joints, tag); for (const [k, v] of Object.entries(c.joints)) { const w = (wide[k] ??= [v, v]); w[0] = Math.min(w[0], v); w[1] = Math.max(w[1], v); } };
-  for (const hold of HOLDS) for (const move of MOVES) {
-    const { c, run, now } = performer(); run(300); c.trigger(hold, now()); run(700, watch(hold), 3);
-    c.trigger(move, now(), AT); run(1200, watch(`${hold}+${move}`), 3); c.trigger('IDLE_GROOVE', now()); run(300, watch(`${hold}>IDLE_GROOVE`), 3);
-  }
-  assert.ok(wide.arm_right[1] > 130 && wide.arm_left[0] < -130 && wide.leg_right[1] > 40 && wide.leg_left[0] < -40, JSON.stringify(wide));
-  return `${HOLDS.length} states × ${MOVES.length} moves`;
+test('performer: head follows the pointer, ears trail the body, and it lets go again', () => {
+  const at = (x, reduced) => { const { c, run } = performer(reduced); const now = performance.now; performance.now = () => 1000; c.look(x, 300); performance.now = now; run(900); return c; };
+  const right = at(1200), left = at(-600), calm = at(1200, true);
+  assert.ok(right.eyeX.x > 0.6 && left.eyeX.x < -0.6 && right.bend(0.8).x > left.bend(0.8).x + 10); assert.ok(calm.eyeX.x < right.eyeX.x * 0.5);
+  const { c, run } = performer(), body = [], ears = []; c.want = () => 'idle_a'; run(500); c.want = () => 'idle_b'; run(500, () => { body.push(c.body.x); ears.push(c.ears.x); });
+  const half = (list) => list.findIndex((v) => v > (list[0] + list.at(-1)) / 2) * 1000 / 60, late = half(ears) - half(body); assert.ok(late >= 45 && late <= 120, late);
+  return `ears ${Math.round(late)} ms late`;
 });
-test('rig: changing state never cuts: no joint turns more than 28° in one frame', () => {
-  let worst = 0, where = '';
-  for (const from of HOLDS) for (const to of [...HOLDS, ...MOVES]) {
-    if (from === to) continue; const p = performer(); p.c.trigger(from, p.now()); p.run(1130, undefined, 1); let last = p.c.joints; p.c.trigger(to, p.now(), AT);
-    p.run(400, (c) => { for (const k in last) { const d = Math.abs(c.joints[k] - last[k]); if (d > worst) { worst = d; where = `${from}>${to} ${k}`; } } last = c.joints; }, 1);
-  }
-  assert.ok(worst < 28, `${where} ${worst}`); return `fastest ${worst.toFixed(1)}° (${where})`;
-});
-test('rig: moves last 0.8–0.95 s with their own face, wind up, and swing arm and opposite leg wide', () => {
-  const FACES = { STRIKE_RIGHT: null, STRIKE_LEFT: null, FLAG_WINK: 'wink', COMBO_SMASH: 'happy', FEVER_SCAN_ULT: 'star' }, notes = [];
-  for (const move of MOVES) {
-    const { c, run, now } = performer(); run(1500); const eyes = new Set(), first = c.joints, far = {}, top = {}; let ms = 0; c.trigger(move, now(), AT);
-    run(1300, () => { if (!c.dancer.moving) return; ms += 1000 / 60; eyes.add(c.dancer.face.eyes); for (const k in first) { far[k] = Math.max(far[k] || 0, Math.abs(c.joints[k] - first[k])); top[k] = Math.max(top[k] || 0, Math.abs(c.joints[k])); } });
-    assert.ok(ms >= 790 && ms <= 970, `${move} lasts ${ms}`); if (FACES[move]) assert.ok(eyes.has(FACES[move]), `${move}: ${[...eyes]}`);
-    if (move === 'STRIKE_RIGHT') assert.ok(top.arm_left >= 65 && top.arm_left <= 95.5 && far.leg_right > 20, JSON.stringify(far));
-    if (move === 'STRIKE_LEFT') assert.ok(top.arm_right >= 65 && top.arm_right <= 95.5 && far.leg_left > 20, JSON.stringify(far));
-    if (move === 'COMBO_SMASH') assert.ok(top.arm_left > 130 && top.arm_right > 130, JSON.stringify(far));
-    notes.push(`${move} ${Math.round(ms)}`);
-  }
-  return notes.join(', ') + ' ms';
-});
-test('rig: each state wears its own face; tension ends in a sigh', () => {
-  const FACES = { IDLE_GROOVE: ['open', 'fang'], THINKING: ['open', 'cat'], TENSION: ['open', 'cat'], FEVER_DANCE: ['star', 'cheer'], MISS_RECOIL: ['dizzy', 'dizzy'], VICTORY_ENCORE: ['happy', 'cheer'] };
-  for (const [hold, [eyes, mouth]] of Object.entries(FACES)) { const { c, run, now } = performer(); c.trigger(hold, now()); run(900); assert.deepEqual([c.dancer.eyes, c.dancer.mouth], [eyes, mouth], hold); assert.equal(c.hold, hold); }
-  const { c, run, now } = performer(); c.trigger('TENSION', now()); run(1200); c.trigger('IDLE_GROOVE', now()); run(350); assert.equal(c.dancer.eyes, 'happy'); run(1200); assert.equal(c.dancer.eyes, 'open');
-});
-test('rig: a miss and the encore cannot be interrupted by a move', () => {
-  for (const hold of ['MISS_RECOIL', 'VICTORY_ENCORE']) { const { c, run, now } = performer(); c.trigger(hold, now()); run(300); c.trigger('STRIKE_LEFT', now(), AT); run(50); assert.equal(c.dancer.moving, null); assert.equal(c.hold, hold); }
-});
-test('rig: blinks every 2.4–4.6 s for about 100 ms', () => {
-  const { run } = performer(), at = [], long = []; let was = false, start = 0;
-  run(60000, (c, t) => { const now = c.dancer.face.eyes === 'blink'; if (now && !was) { at.push(t); start = t; } if (!now && was) long.push(t - start); was = now; });
-  const gaps = at.slice(1).map((v, i) => v - at[i]); assert.ok(gaps.length >= 12); assert.ok(Math.min(...gaps) >= 2380 && Math.max(...gaps) <= 4760, `${Math.min(...gaps)}..${Math.max(...gaps)}`); assert.ok(Math.min(...long) >= 80 && Math.max(...long) <= 125, long.join());
-  return `${at.length} in a minute, ${Math.round(Math.min(...long))}–${Math.round(Math.max(...long))} ms`;
-});
-test('rig: pupils follow the pointer, stay inside the whites, and let go again', () => {
-  const at = (x, y) => { const { c, run } = performer(); const now = performance.now; performance.now = () => 1000; c.look(x, y); performance.now = now; run(900, () => { const p = c.pupilOffset; assert.ok(Math.abs(p.x) <= 22 && Math.abs(p.y) <= 11); }); return c.pupilOffset; };
-  const right = at(1600, 300), left = at(-900, 300), up = at(280, -900), down = at(280, 1600);
-  assert.ok(right.x > 12 && left.x < -12 && up.y < -5 && down.y > 5, JSON.stringify({ right, left, up, down }));
-  return `x ${left.x.toFixed(0)}…${right.x.toFixed(0)}, y ${up.y.toFixed(0)}…${down.y.toFixed(0)}`;
-});
-test('rig: ears are springs: they lag the head and keep swinging after it stops', () => {
-  const { c, run, now } = performer(); run(1500); c.trigger('COMBO_SMASH', now(), AT); const head = [], ear = [];
-  run(900, () => { head.push(c.joints.head_base); ear.push(c.joints.ear_right); }); const busy = spread(ear);
-  assert.ok(busy > 12, busy); return `ear swings ${busy.toFixed(0)}° over a ${spread(head).toFixed(0)}° nod`;
-});
-test('rig: Reduced Motion keeps her alive but calmer', () => {
-  const swing = (reduced) => { const p = performer(reduced); p.run(2000, undefined, 3); const f = film(p, 2000, 3); return f.arm_right.span + f.arm_left.span + f.torso.span; };
-  const full = swing(false), calm = swing(true); assert.ok(calm < full * 0.7 && calm > 1, `${calm} of ${full}`); return `${Math.round((100 * calm) / full)}% of the full swing`;
-});
-test('rig: a burst of slime flies behind her, so nothing covers the face', () => {
-  const { c, run, now } = performer(); c.trigger('FEVER_DANCE', now()); c.splash(now(), 30, 1); const drops = c.goo.filter((p) => p.life === 1300); assert.ok(drops.length && drops.every((p) => p.back)); run(100);
+test('performer: nothing covers the face, and the orbiting pet passes in front at the feet', () => {
+  const { c, run, now } = performer(); c.trigger('FEVER_DANCE', now()); c.splash(now(), 30, 1); assert.ok(c.goo.filter((p) => p.life === 1300).every((p) => p.back)); run(900);
+  let top = Infinity; run(4000, () => { c.acted = now(); if (!c.pet.behind) top = Math.min(top, c.pet.y); }); assert.ok(c.box.floor - top < c.size * 0.3, (c.box.floor - top) / c.size);
 });
 test('pet: figure eight on its own, sprints on a combo, orbits in FEVER, shakes on a miss', () => {
   const walk = (state, ms = 9000, act = 1, reduced = false, busy = false) => { const { c, run, now } = performer(reduced), xs = [], ys = [], rot = []; if (state) c.trigger(state, now(), { power: 0.8, to: { x: 1100, y: 200 } }); let behind = 0; run(ms, () => { xs.push(c.pet.x); ys.push(c.pet.y); rot.push(c.pet.rot); behind += c.pet.behind; if (busy) c.acted = now(); }, act); const span = (l) => Math.max(...l) - Math.min(...l), flips = (l) => l.slice(2).filter((v, i) => (v - l[i + 1]) * (l[i + 1] - l[i]) < 0).length; return { w: span(xs), h: span(ys), fx: flips(xs), fy: flips(ys), behind, tilt: Math.min(...rot.slice(30)) }; };

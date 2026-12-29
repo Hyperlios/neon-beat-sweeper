@@ -2,56 +2,155 @@
   "project": "NEON BEAT SWEEPER",
   "assets": [
     {
-      "id": "slime_b_rig_atlas",
-      "file": "assets/art/rig/rig_atlas.webp",
-      "use": "every part of the performer: body, sleeves, legs, ears, eyes, pupils, mouths",
-      "width": 2048,
-      "height": 2428,
-      "bytes": 565288,
-      "sha256": "93e73560d2825e5f5b47b9d6e31b41cee1fbca1dc7fa5e6fe13f4efb40ff1bf6",
+      "id": "slime_b_idle_a",
+      "file": "assets/art/slime_b/idle_a.webp",
+      "use": "idle: the one resting pose",
+      "width": 1024,
+      "height": 1024,
+      "bytes": 136478,
+      "sha256": "84d7805e6cccebf8eb384d2fa9929b774312776cdb3763abc6d24887ee367483",
       "origin": {
         "type": "ai-generated",
         "generator": "Codex built-in GPT image_gen",
         "based_on": "gpt_B_hoodie_chibi.png",
-        "source_files": {
-          "arm_left.png": "784ff52e768c19743027a9edfce2ab37e0d8383e716815b261152ec6539cabe2",
-          "arm_right.png": "50bda04921ecec72b3cb8311f03b827932f5421ea596ab0fc4791922990d7ecf",
-          "ear_left.png": "db6ba7b58623ce249bd57669f8f7d0f3390e401bf3c60870bc08a288cd624b75",
-          "ear_right.png": "d39abeb214fb2dc7702195f1f3b2d195c8af0195e9886670dde7f0b818c12b67",
-          "eyes_blink.png": "1c0f9eff82defaf628db7bbdf06b945a244743e1e078e8cf02e57c173d2e7885",
-          "eyes_dizzy.png": "8e5cf1036950b05d62f48488e5a372c4de907c2dd5cac4e5c9c233ad2cfb45e0",
-          "eyes_happy.png": "9e2d82dfeb7dd4106911be5d5712cf4b20f855bb7bf7fce0ebee9437e796feea",
-          "eyes_sclera.png": "cae2114d4d1d6ce5ee3d1a21932c66de9984d2af2f1986cfef828420cf9de08f",
-          "eyes_star.png": "fcbfae931abd4d8731c7e6510f263ff8bf0065c3cf628707c61b58209eaf4fa8",
-          "eyes_wink.png": "e572446d9a84d45ca852f05cebd1aaacf5fffb361a303d4db9c2179a84046c7d",
-          "head_base.png": "cd607b55b9a8c90b768f99c46ff8175c06f49eced53012f11b7938c7b565ff00",
-          "hood_back.png": "f3d10dcc1052a16e6719111a070dac8f05db6b809a77f53a28510da8dd767e25",
-          "leg_left.png": "72741f43b00f1edef8980b1467a704e7e5124ec90505f06894600c2bf57f6f70",
-          "leg_right.png": "d1b4db80fa97614b34481ae4c2ed4b0b60ddcf5806f5b45defffe15fd2715113",
-          "mouth_cat.png": "b8347ed358f5eead8d20a1a41bd9e4137212446875e8da3ffc5b58737045b89a",
-          "mouth_cheer.png": "d6f40e8af61a2592e69db0520d0b348a87fcb0feea0bdccf3e6e1993c79a6737",
-          "mouth_dizzy.png": "307f999fed9dcf05dbbc338eb865b8bb6c75e2862750aaefa11b86394b05ec28",
-          "mouth_fang.png": "a2b092ed6599889e8a88077acfb220d25d229e8cc0e4813101262730c6ae22a4",
-          "pupil_mask.png": "29415d9e9b5f1f566a3c2a8620a3a246ed5353635640a358b0e4a4d7def80063",
-          "pupils_gold.png": "1ba1bc36dc58a0b5f1507242f11c11ec8e4f970da2ba6ac58b8676c63b13cb01",
-          "torso.png": "99d68f55e1af7a9d1f2d267accce62df91312a77a8af3d152d7a177b2cd82d58"
-        }
+        "source_file": "slime_b_idle_a.png",
+        "source_size": "1536x1536",
+        "source_sha256": "c48f6dc67ec156fed438763ebe1daf5ea03c04406d4eb211a57d5d7c92642f94"
       },
-      "processing": "tools/prepare_rig.py: each part resampled once with LANCZOS to 1.4 atlas pixels per rig unit, packed, WebP quality 92",
+      "processing": "tools/prepare_sprites.py: premultiplied LANCZOS downscale, WebP quality 90 with lossless alpha",
       "status": "approved"
     },
     {
-      "id": "slime_b_rig_manifest",
-      "file": "assets/art/rig/rig_manifest.json",
-      "use": "joints: parent, anchor, pivot, scale, draw order, and place in the atlas",
-      "bytes": 6700,
-      "sha256": "32fd815a3dadfa87c5a1d3a61aab8b4161aeeba43c10fe945d2a0f502fff24da",
+      "id": "slime_b_idle_b",
+      "file": "assets/art/slime_b/idle_b.webp",
+      "use": "the other resting pose: she lands on it after a big combo and stays there until the next one",
+      "width": 1024,
+      "height": 1024,
+      "bytes": 148374,
+      "sha256": "1e2968494955e67f6e76a13bce38fe607c3df4f06c17032b0535dedeadb7a7c6",
       "origin": {
-        "type": "data",
-        "source_file": "rig_manifest.json",
-        "source_sha256": "a0f07a28c0ad20ee24bf2415cbef4762727b096dc3df27ecfba4c499fdd78212"
+        "type": "ai-generated",
+        "generator": "Codex built-in GPT image_gen",
+        "based_on": "gpt_B_hoodie_chibi.png",
+        "source_file": "slime_b_idle_b.png",
+        "source_size": "1536x1536",
+        "source_sha256": "55589084f8bc04588427337f47c18ef3081cc3a72084f034d90c20944b642347"
       },
-      "processing": "tools/prepare_rig.py: joint data copied unchanged, atlas places added",
+      "processing": "tools/prepare_sprites.py: premultiplied LANCZOS downscale, WebP quality 90 with lossless alpha",
+      "status": "approved"
+    },
+    {
+      "id": "slime_b_strike_l",
+      "file": "assets/art/slime_b/strike_l.webp",
+      "use": "safe reveal, slime-fist wave",
+      "width": 1024,
+      "height": 1024,
+      "bytes": 182534,
+      "sha256": "3a7541fb45e84ce5b31d4bbdc0affddcadf1a33d9d1bbda8e9fcd9bf50bccc11",
+      "origin": {
+        "type": "ai-generated",
+        "generator": "Codex built-in GPT image_gen",
+        "based_on": "gpt_B_hoodie_chibi.png",
+        "source_file": "slime_b_strike_l.png",
+        "source_size": "1536x1536",
+        "source_sha256": "0109e6603eace48722584fc1cd6597e0053e481bc8606704e1c5527c4660e636"
+      },
+      "processing": "tools/prepare_sprites.py: premultiplied LANCZOS downscale, WebP quality 90 with lossless alpha",
+      "status": "approved"
+    },
+    {
+      "id": "slime_b_strike_r",
+      "file": "assets/art/slime_b/strike_r.webp",
+      "use": "safe reveal, high kick",
+      "width": 1024,
+      "height": 1024,
+      "bytes": 142306,
+      "sha256": "a2b0d1d48aad8b7e97f96f3974e386e2b7887e18356f2827fd3d55a4a1b3e9a5",
+      "origin": {
+        "type": "ai-generated",
+        "generator": "Codex built-in GPT image_gen",
+        "based_on": "gpt_B_hoodie_chibi.png",
+        "source_file": "slime_b_strike_r.png",
+        "source_size": "1536x1536",
+        "source_sha256": "5127cb0db4b1f1a0496be64120f17c6a8100e48e25105994a9d98cbd309421b7"
+      },
+      "processing": "tools/prepare_sprites.py: premultiplied LANCZOS downscale, WebP quality 90 with lossless alpha",
+      "status": "approved"
+    },
+    {
+      "id": "slime_b_flag_wink",
+      "file": "assets/art/slime_b/flag_wink.webp",
+      "use": "flag placed",
+      "width": 1024,
+      "height": 1024,
+      "bytes": 152776,
+      "sha256": "401495484f93ca5183a508696019abb09434dc1d3d468641a468eca14d4abb0b",
+      "origin": {
+        "type": "ai-generated",
+        "generator": "Codex built-in GPT image_gen",
+        "based_on": "gpt_B_hoodie_chibi.png",
+        "source_file": "slime_b_flag_wink.png",
+        "source_size": "1536x1536",
+        "source_sha256": "ded9ce57fe4bccdd5982c4427bd2897d8c7e3fa773fe475e7e33e231c503212c"
+      },
+      "processing": "tools/prepare_sprites.py: premultiplied LANCZOS downscale, WebP quality 90 with lossless alpha",
+      "status": "approved"
+    },
+    {
+      "id": "slime_b_fever",
+      "file": "assets/art/slime_b/fever.webp",
+      "use": "FEVER, chords and FEVER SCAN burst",
+      "width": 1024,
+      "height": 1024,
+      "bytes": 171566,
+      "sha256": "4b04c050fb64cb96734887e9599a587d7ffd875a018c74c7b84e71af96d9fc69",
+      "origin": {
+        "type": "ai-generated",
+        "generator": "Codex built-in GPT image_gen",
+        "based_on": "gpt_B_hoodie_chibi.png",
+        "source_file": "slime_b_fever.png",
+        "source_size": "1536x1536",
+        "source_sha256": "7b325f9bd413497659b96318444e31d984ce0fb60dd8256099d588db01e412fd"
+      },
+      "processing": "tools/prepare_sprites.py: premultiplied LANCZOS downscale, WebP quality 90 with lossless alpha",
+      "status": "approved"
+    },
+    {
+      "id": "slime_b_miss",
+      "file": "assets/art/slime_b/miss.webp",
+      "use": "BEAT BROKEN",
+      "width": 1024,
+      "height": 1024,
+      "bytes": 186022,
+      "sha256": "b1ed7aa8226d751575d6bd23b3b65037667701c774ddfddc5e9f31288a609759",
+      "origin": {
+        "type": "ai-generated",
+        "generator": "Codex built-in GPT image_gen",
+        "based_on": "gpt_B_hoodie_chibi.png",
+        "source_file": "slime_b_miss.png",
+        "source_size": "1536x1536",
+        "source_sha256": "6b5477fc0e3ac2966dae17b3e99a0d2995196874f93e50e9caa7bf7b5191eca2"
+      },
+      "processing": "tools/prepare_sprites.py: premultiplied LANCZOS downscale, WebP quality 90 with lossless alpha",
+      "status": "approved"
+    },
+    {
+      "id": "slime_b_victory",
+      "file": "assets/art/slime_b/victory.webp",
+      "use": "STAGE CLEAR encore",
+      "width": 1024,
+      "height": 1024,
+      "bytes": 131582,
+      "sha256": "d2e9f28e1a74ce5f74aeef06d82e7d68f3addedb37079fca7ffcd8a934afdbb7",
+      "origin": {
+        "type": "ai-generated",
+        "generator": "Codex built-in GPT image_gen",
+        "based_on": "gpt_B_hoodie_chibi.png",
+        "source_file": "slime_b_victory.png",
+        "source_size": "1536x1536",
+        "source_sha256": "1d63c3b5ddd229ba7155289be656feabf52fca88196e7f809b278ad716e9f45e"
+      },
+      "processing": "tools/prepare_sprites.py: premultiplied LANCZOS downscale, WebP quality 90 with lossless alpha",
       "status": "approved"
     },
     {
@@ -82,7 +181,7 @@
     {
       "file": "itch-cover.png",
       "from": [
-        "assets/art/rig/rig_atlas.webp",
+        "assets/art/slime_b/fever.webp",
         "assets/art/slime_b/pet.webp",
         "tools/cover.html"
       ],
@@ -91,7 +190,7 @@
     {
       "file": "assets/previews/*.png",
       "by": "tests/e2e.test.mjs --shots",
-      "note": "07_rig_bone_animation_strip.png is made by tools/rig_strip.mjs from the running game; 08_act1_to_act4_evolution.png is a sheet of the act_candy_* shots, assembled by tools/preview_sheets.py"
+      "note": "07_character_rig_poses.png and 08_act1_to_act4_evolution.png are sheets of the pose_* and act_candy_* shots, assembled by tools/preview_sheets.py"
     }
   ],
   "fonts": "see THIRD_PARTY_NOTICES.md"

@@ -3,7 +3,6 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import { serve, launch, nextMove, sleep } from './browser.mjs';
-import { LIMITS } from '../src/rig.js';
 
 const args = process.argv.slice(2), option = (name) => { const at = args.indexOf(name); return at < 0 ? '' : args.splice(at, 2)[1]; };
 const shots = option('--shots') && resolve(process.argv[process.argv.indexOf('--shots') + 1]), only = option('--only');
@@ -18,12 +17,12 @@ const overflow = () => ({ inner: innerWidth, scroll: document.documentElement.sc
 
 // Everything the player must reach is on one screen, clear of the notch and the home bar.
 const screen = (top, bottom) => ({ scroll: document.documentElement.scrollHeight - innerHeight, out: [document.getElementById('pick').offsetWidth ? 'pick' : 'tracks', 'slot', 'score', 'fever', 'area', 'modes', 'scan', 'retry'].filter((id) => { const r = document.getElementById(id).getBoundingClientRect(); return !r.width || r.top < top - 0.5 || r.bottom > innerHeight - bottom + 0.5; }) });
-// The stage of a phone: one slim bar above it, and the performer stands in it whole, from ears to soles, clear of the FEVER bar.
-const roomy = async (page, ok, low, high, tall) => {
-  const s = await page.run(() => { const r = document.getElementById('slot').getBoundingClientRect(), b = document.getElementById('area').getBoundingClientRect(), c = __nbs.character, top = c.at({ x: 882, y: 170 }), sole = c.at({ x: 882, y: 1595 }), fever = document.getElementById('fever').getBoundingClientRect(); return { bar: r.top, h: r.height, board: b.width, above: top.y - r.top, below: Math.min(r.bottom, fever.top) - sole.y, tall: sole.y - top.y, bars: document.querySelector('.tracks').closest('.deck').classList.contains('open') }; });
+// The stage of a phone: tall enough, one slim bar above it, and the performer fills it with her face in view.
+const roomy = async (page, ok, low, high) => {
+  const s = await page.run(() => { const r = document.getElementById('slot').getBoundingClientRect(), b = document.getElementById('area').getBoundingClientRect(), c = __nbs.character, stage = __nbs.stage.slot; const face = c.bend(0.62); return { bar: r.top, h: r.height, board: b.width, size: c.size / stage.h, face: { x: (face.x - stage.x) / stage.w, y: (c.box.floor + (face.y ?? 0) - stage.y) / stage.h }, bars: document.querySelector('.tracks').closest('.deck').classList.contains('open') }; });
   ok(`stage is ${low}–${high} px high under one bar`, s.h >= low && s.h <= high + 0.5 && s.bar <= 60 && !s.bars, s);
-  ok('the board uses the width', s.board >= (low < 200 ? 330 : 350), s);
-  ok(`the whole performer is in view, at least ${tall} px tall`, s.above > -4 && s.below > -1 && s.tall >= tall, s);
+  ok('the board uses the width', s.board >= (low < 200 ? 340 : 360), s);
+  ok('the performer fills the stage', s.size > 1.2, s);
 };
 const thumbs = () => Math.min(...[...document.querySelectorAll('#modes button, #scan, #retry')].map((e) => e.getBoundingClientRect().height));
 // Notes every call that the show makes, without changing what it does.
@@ -31,15 +30,8 @@ const record = () => {
   const { stage, audio } = __nbs, log = globalThis.__log = { titles: [], moves: [], sides: [], poses: [], world: [], sweeps: 0 };
   const wrap = (o, k, note) => { const f = o[k]; o[k] = function (...a) { note(...a); return f.apply(this, a); }; };
   wrap(stage, 'actTitle', (t, act, name, no) => log.titles.push({ act, name, no }));
-  // The game names the resting state on every frame; only changes are noted. `__pin` keeps the game from overruling a state that a test holds.
-  const c = stage.character, ask = c.trigger; let cued = false;
-  c.trigger = function (s, t, d) {
-    if (globalThis.__pin && !cued) return undefined;
-    if (s !== c.hold) { log.moves.push(s); if (s.startsWith('STRIKE_')) log.sides.push(+(s === 'STRIKE_RIGHT')); if (s === 'COMBO_SMASH') log.sides.push(d.side); }
-    return ask.call(c, s, t, d);
-  };
-  globalThis.__cue = (s, d) => { cued = true; try { c.trigger(s, performance.now(), d ?? {}); } finally { cued = false; } };
-  wrap(c, 'draw', () => { for (const p of [c.hold, c.dancer.action?.name]) if (p && !log.poses.includes(p)) log.poses.push(p); });
+  wrap(stage.character, 'trigger', (s, t, d) => { log.moves.push(s); if (s.startsWith('STRIKE_')) log.sides.push(+(s === 'STRIKE_RIGHT')); if (s === 'COMBO_SMASH') log.sides.push(d.side); });
+  wrap(stage.character, 'draw', () => { if (!log.poses.includes(stage.character.pose)) log.poses.push(stage.character.pose); });
   wrap(stage.world, 'react', (kind) => log.world.push(kind));
   wrap(audio, 'transition', () => log.sweeps++);
 };
@@ -109,8 +101,8 @@ await Promise.all([
     await play((s) => s.meter >= 60);
     ok('the cheer stays behind the performer', await page.run(() => { const { x, y } = __nbs.stage.heart; const cheer = [...__nbs.stage.parts, ...__nbs.stage.rings].filter((e) => e.x === x && e.y === y); return cheer.length > 0 && cheer.every((e) => e.back); }));
     await fits('midgame');
-    // A strike lasts under a second, so the page itself watches for it, frame by frame, from before the move.
-    const strike = page.run(() => new Promise((done) => { const c = __nbs.character, t0 = performance.now(); const f = () => { const t = performance.now(), a = c.dancer.action; if (a?.name.startsWith('STRIKE') && a.t >= t0 && t - a.t > 190) done(true); else if (t - t0 > 6000) done(false); else requestAnimationFrame(f); }; f(); }));
+    // A strike lasts about 300 ms, so the page itself watches for it, frame by frame, from before the move.
+    const strike = page.run(() => new Promise((done) => { const c = __nbs.character, t0 = performance.now(); const f = () => { const t = performance.now(); if (c.pose.startsWith('strike') && c.poseAt >= t0 && t - c.poseAt > 60) done(true); else if (t - t0 > 6000) done(false); else requestAnimationFrame(f); }; f(); }));
     for (let m; m?.kind !== 'sweep';) { await sleep(500); m = await page.run(nextMove); await move(m); } // at a human pace; locks do not strike
     ok('a sweep strikes at once', await strike);
     await shot('02_cyber_pulse_midgame.png');
@@ -137,7 +129,7 @@ await Promise.all([
     await track(3);
     await play((s) => s.fever && s.opened > 90, 20);
     for (let i = 0; i < 40 && await page.run(() => __nbs.stage.calls.length > 0); i++) await sleep(25);
-    await sleep(700); await page.run(() => new Promise((done) => { const c = __nbs.character, f = () => (Math.max(c.joints.arm_right, -c.joints.arm_left) > 118 && c.hold === 'FEVER_DANCE' ? done() : requestAnimationFrame(f)); f(); })); await shot('03_fever_mode_overdrive.png'); await fits('fever');
+    await page.run(() => new Promise((done) => { const c = __nbs.character; c.trigger('COMBO_SMASH', performance.now(), { power: 0.8, side: 1 }); const f = () => (c.pose === 'fever' && performance.now() - c.poseAt > 120 ? done() : requestAnimationFrame(f)); f(); })); await shot('03_fever_mode_overdrive.png'); await fits('fever');
     ok('FEVER on Starlight', (await state()).fever);
     const chord = await page.run(() => { const { game: g } = __nbs; for (let i = 0; i < g.size; i++) { if (!g.open[i] || !g.number[i]) continue; const x = i % g.cols, near = []; for (let d = -1; d < 2; d++) for (let e = -1; e < 2; e++) { const a = x + d, b = Math.floor(i / g.cols) + e; if ((d || e) && a >= 0 && b >= 0 && a < g.cols && b < g.rows) near.push(b * g.cols + a); } const mines = near.filter((n) => g.mine[n] && !g.flag[n]), safe = near.filter((n) => !g.mine[n] && !g.open[n]); if (safe.length) return { i, mines, safe }; } return null; });
     for (const m of chord.mines) { const c = await cell(m); await page.click(c.x, c.y, 'right'); }
@@ -162,7 +154,7 @@ await Promise.all([
   }),
 
   scenario('Phone 390×844', { width: 390, height: 844, scale: 2, mobile: true }, 7, async ({ page, ok, state, shot, play, press, cell, move, fits, track, settle }) => {
-    await fits('start'); await roomy(page, ok, 260, 310, 215);
+    await fits('start'); await roomy(page, ok, 215, 245);
     await press('#pick'); await sleep(300);
     const menu = await page.run(() => { const d = document.getElementById('deck').getBoundingClientRect(), t = [...document.querySelectorAll('.track')].map((e) => e.getBoundingClientRect()); return { open: document.getElementById('pick').getAttribute('aria-expanded'), n: t.length, low: Math.min(...t.map((r) => r.height)), fit: d.left >= 0 && d.right <= innerWidth && d.bottom <= innerHeight, top: t.every((r) => document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)?.closest('.track')) }; });
     ok('the track menu opens over the stage with three choices', menu.open === 'true' && menu.n === 3 && menu.low >= 44 && menu.fit && menu.top, menu); await fits('track menu'); await shot('10_mobile_390_track_drawer.png');
@@ -206,12 +198,12 @@ await Promise.all([
     const log = await page.run(() => __log);
     ok('four titles, in order, once each', log.titles.map((t) => t.act).join() === '0,1,2,3' && new Set(log.titles.map((t) => t.name)).size === 4 && log.titles.every((t) => t.no && t.name), log.titles);
     ok('three transitions sound', log.sweeps === 3, log.sweeps);
-    ok('the character is cued for sweeps, locks, FEVER and the clear', ['FLAG_WINK', 'FEVER_DANCE', 'VICTORY_ENCORE'].every((m) => log.moves.includes(m)) && ['IDLE_GROOVE', 'FEVER_DANCE', 'VICTORY_ENCORE', 'FLAG_WINK', 'STRIKE_LEFT', 'STRIKE_RIGHT'].every((p) => log.poses.includes(p)), [[...new Set(log.moves)], log.poses]);
+    ok('the character is cued for sweeps, locks, FEVER and the clear', ['FLAG_WINK', 'FEVER_DANCE', 'VICTORY_ENCORE'].every((m) => log.moves.includes(m)) && ['idle_a', 'strike_l', 'strike_r', 'flag_wink', 'fever', 'victory'].every((p) => log.poses.includes(p)) && log.moves.some((m) => m.startsWith('STRIKE_')), [[...new Set(log.moves)], log.poses]);
   })),
 
   scenario('Phone 375×667', { width: 375, height: 667, scale: 2, mobile: true }, 7, async ({ page, ok, state, shot, press, cell, move, fits, track, settle }) => {
     const one = async (label) => { await fits(label); const o = await page.run(screen, 0, 0); ok(`${label}: one screen`, o.scroll <= 0 && !o.out.length, o); };
-    await one('start'); await roomy(page, ok, 175, 245, 140); ok('thumb row is at least 44 px high', await page.run(thumbs) >= 44, await page.run(thumbs));
+    await one('start'); await roomy(page, ok, 175, 245); ok('thumb row is at least 44 px high', await page.run(thumbs) >= 44, await page.run(thumbs));
     for (let n = 0; n < 9; n++) await move(await page.run(nextMove));
     ok('sound runs after the first touches', await page.run(() => __nbs.audio.ctx?.state) === 'running');
     await page.until(() => !__nbs.stage.title); await sleep(300); await one('midgame'); await shot('09_mobile_375_se.png');
@@ -251,64 +243,51 @@ await Promise.all([
 ]);
 
 await Promise.all([
-  // The performer on every stage size. Joints are read from the running rig, frame by frame, not from what was asked for.
-  ...[['desktop', DESKTOP], ['390', { width: 390, height: 844, scale: 2, mobile: true }], ['375', { width: 375, height: 667, scale: 2, mobile: true }]].map(([id, size]) => scenario(`Character: ${id}`, size, 1, async ({ page, ok, shot, play }) => {
-    const sheet = await page.run(() => { const { rig } = __nbs.character.dancer; return { parts: Object.values(rig.nodes ?? rig.data.nodes).filter((n) => n.atlas).length, files: performance.getEntriesByType('resource').filter((r) => /rig_(atlas|manifest)/.test(r.name)).map((r) => [r.name.split('/').pop(), r.responseStatus]) }; });
-    ok('the atlas with all parts is loaded', sheet.parts >= 20 && sheet.files.length === 2 && sheet.files.every(([, code]) => code === 200), sheet);
+  // The performer on every stage size. Poses are read from the running character, not from what was asked for.
+  ...[['desktop', DESKTOP], ['390', { width: 390, height: 844, scale: 2, mobile: true }], ['375', { width: 375, height: 667, scale: 2, mobile: true }]].map(([id, size]) => scenario(`Character: ${id}`, size, 1, async ({ page, ok, shot, play, track, settle }) => {
     await play((s) => s.opened > 45, 25);
     const sides = await page.run(() => __log.sides);
     ok('real reveals strike left and right in turn', sides.length > 5 && sides.every((v, i) => v === i % 2), sides);
-    const cue = (name, detail) => page.run((n, d) => __cue(n, d), name, detail);
+    const cue = (name, detail) => page.run((n, d) => __nbs.character.trigger(n, performance.now(), d ?? {}), name, detail);
+    // Cue and wait inside the page: a strike is over in 300 ms, too short for slow polling from outside.
+    const strike = (pose, state, detail) => page.run((p, n, d) => new Promise((done) => { const c = __nbs.character, t0 = performance.now(); c.trigger(n, t0, d ?? {}); const f = () => { const t = performance.now(); if (c.pose === p && t - c.poseAt > 60) done(true); else if (t - t0 > 2500) done(false); else requestAnimationFrame(f); }; f(); }), pose, state, detail);
     const spot = await page.run(() => { const r = document.getElementById('board').getBoundingClientRect(); return { to: { x: r.x + r.width * 0.4, y: r.y + r.height * 0.4 }, area: { x: r.x, y: r.y, w: r.width, h: r.height } }; });
-    // Cue, then read every frame inside the page: all joints, the face, and where the pet is.
-    const film = (ms, name, detail) => page.run((span, n, d) => new Promise((done) => {
-      const c = __nbs.character, list = [], t0 = performance.now(); if (n) __cue(n, d);
-      const f = (now) => { list.push({ now, joints: { ...c.joints }, palms: ['arm_right', 'arm_left'].map((k) => Math.round(c.dancer.world[k].y - c.dancer.onPart(k, 880).y)), hold: c.hold, eyes: c.dancer.eyes, mouth: c.dancer.mouth, move: c.dancer.action?.name ?? null, x: c.pet.x, y: c.pet.y, rot: c.pet.rot }); if (performance.now() - t0 < span) requestAnimationFrame(f); else done(list); }; requestAnimationFrame(f);
-    }), ms, name, detail);
-    const span = (list, get) => { const v = list.map(get); return Math.max(...v) - Math.min(...v); };
-    const swing = (list, k) => span(list, (f) => f.joints[k]);
-    /** The fastest turn of any joint, in degrees per 1/60 s. A pose swap would show as a jump. */
-    const fastest = (list) => { let top = [0, '']; list.forEach((f, i) => { if (!i) return; const frames = Math.max(1, (f.now - list[i - 1].now) / 16.67); for (const k in f.joints) { const v = Math.abs(f.joints[k] - list[i - 1].joints[k]) / frames; if (v > top[0]) top = [+v.toFixed(1), k]; } }); return top; };
-    const outside = (list) => { const bad = {}; for (const f of list) for (const [k, [low, high]] of Object.entries(LIMITS)) if (f.joints[k] < low - 0.01 || f.joints[k] > high + 0.01) bad[k] = f.joints[k]; return bad; };
-    const sound = (label, list) => { const v = fastest(list), bad = outside(list); ok(`${label}: joints in range, no jump`, list.length > 15 && !Object.keys(bad).length && v[0] < 30, [list.length, v, bad]); };
-    await page.run(() => { globalThis.__pin = true; __nbs.character.look(); });
-
-    await cue('IDLE_GROOVE'); await sleep(1100);
-    const groove = await film(1500), turns = Object.fromEntries(['arm_right', 'arm_left', 'leg_right', 'leg_left', 'head_base', 'ear_left', 'ear_right'].map((k) => [k, +swing(groove, k).toFixed(1)]));
-    ok('GROOVE: arms, legs, head and ears all move within 1.5 s', turns.arm_right > 20 && turns.arm_left > 20 && Object.values(turns).every((v) => v > 2.5), turns);
-    const frozen = groove.filter((f, i) => i && Object.keys(LIMITS).every((k) => f.joints[k] === groove[i - 1].joints[k])).length;
-    ok('GROOVE: never stands still', frozen < 3, frozen); sound('GROOVE', groove);
-    ok('GROOVE: soft, not frantic', fastest(groove)[0] < 9, fastest(groove)); await shot(`rig_${id}_groove.png`);
-
-    const look = async (x, y) => { await page.run((a, b) => dispatchEvent(new PointerEvent('pointermove', { clientX: a, clientY: b })), x, y); await sleep(600); return page.run(() => ({ ...__nbs.character.pupilOffset })); };
-    const eye = await page.run(() => __nbs.character.at({ x: 882, y: 620 }));
-    const west = await look(1, eye.y), east = await look(size.width - 2, eye.y), south = await look(eye.x, size.height - 2), north = await look(eye.x, 1);
-    ok('the pupils follow the pointer inside the eyes', east.x - west.x > 14 && south.y - north.y > 5 && [west, east, south, north].every((v) => Math.abs(v.x) <= 22 && Math.abs(v.y) <= 11), [west, east, south, north]);
-
-    const think = await film(1400, 'THINKING'); ok('THINKING: hand up, cat mouth', think.at(-1).hold === 'THINKING' && think.at(-1).mouth === 'cat' && think.slice(-30).every((f) => Math.max(...f.palms) > 100), think.at(-1)); sound('THINKING', think); await shot(`rig_${id}_thinking.png`);
-    const snap = await film(1000, 'STRIKE_LEFT', { to: spot.to }); ok('a move cuts into the thinking pose', snap.some((f) => f.move === 'STRIKE_LEFT')); sound('THINKING into STRIKE', snap);
-    const tense = await film(1200, 'TENSION'); ok('TENSION: holds', tense.at(-1).hold === 'TENSION' && swing(tense.slice(-30), 'ear_left') > 0.3, tense.at(-1)); sound('TENSION', tense); await shot(`rig_${id}_tension.png`);
-    const relief = await film(700, 'IDLE_GROOVE'); ok('she breathes out after the tension', relief.some((f) => f.eyes === 'happy'), relief.at(-1)); await sleep(700);
-    for (const [name, arm, leg, detail] of [['STRIKE_LEFT', 'arm_right', 'leg_left', { to: spot.to }], ['STRIKE_RIGHT', 'arm_left', 'leg_right', { to: spot.to }]]) {
-      const f = await film(1000, name, detail), top = Math.max(...f.map((v) => Math.abs(v.joints[arm]))), kick = Math.max(...f.map((v) => Math.abs(v.joints[leg])));
-      ok(`${name}: the sleeve swings 65–95° and the other leg kicks`, top > 62 && top < 97 && kick > 30, [top, kick]); sound(name, f);
+    // Frame by frame over `ms`: the pose, how far the foot has slid, and where the pet and the body are.
+    const film = (ms) => page.run((span) => new Promise((done) => { const c = __nbs.character, list = [], t0 = performance.now(); const f = () => { const foot = c.bend(0); list.push({ pose: c.pose, foot: Math.max(Math.abs(foot.x), Math.abs(foot.y), Math.abs(c.up)), body: c.bend(0.5).x, head: c.bend(0.95).x, up: c.bend(0.95).y, x: c.pet.x, y: c.pet.y, rot: c.pet.rot }); if (performance.now() - t0 < span) requestAnimationFrame(f); else done(list); }; f(); }), ms);
+    const span = (list, k) => Math.max(...list.map((f) => f[k])) - Math.min(...list.map((f) => f[k]));
+    // Hands off: she stands, breathes, and nothing else. This is the check against the old left-right hopping.
+    const still = async (label, ms, poses, size) => {
+      const f = await film(ms), at = { poses: [...new Set(f.map((v) => v.pose))], foot: span(f, 'foot'), body: span(f, 'body') / size, head: span(f, 'head') / size, up: span(f, 'up') / size };
+      ok(`${label}: one drawing, no hop, no sway`, f.length > 20 && at.poses.length === 1 && poses.includes(at.poses[0]) && f.every((v) => v.foot < 0.5) && at.body < 0.006 && at.head < 0.018 && at.up < 0.018, at);
+      return f;
+    };
+    const big = await page.run(() => __nbs.character.size);
+    await page.run(() => __nbs.character.look()); await cue('IDLE_GROOVE'); await sleep(2500);
+    const idle = await still('2.5 s without input', 2500, ['idle_a', 'idle_b'], big);
+    ok('she still breathes', span(idle, 'up') > 0.3, span(idle, 'up'));
+    const drift = await film(2600); ok('the pet floats up and down slowly', span(drift, 'y') > 4 && Math.max(...drift.map((f, i) => (i ? Math.abs(f.y - drift[i - 1].y) : 0))) < 4, [span(drift, 'x'), span(drift, 'y')]);
+    const look = async (x) => { await page.run((n) => dispatchEvent(new PointerEvent('pointermove', { clientX: n, clientY: 300 })), x); await sleep(500); return page.run(() => __nbs.character.eyeX.x); };
+    const left = await look(1), right = await look(size.width - 2);
+    ok('head and chest turn to the pointer', right - left > 0.3, [left, right]);
+    await shot(`pose_${id}_idle_a.png`);
+    for (const [pose, state, detail] of [['strike_l', 'STRIKE_LEFT'], ['strike_r', 'STRIKE_RIGHT'], ['flag_wink', 'FLAG_WINK', { to: spot.to }], ['fever', 'FEVER_SCAN_ULT', { area: spot.area }]]) {
+      ok(`pose ${pose}`, await strike(pose, state, detail)); await shot(`pose_${id}_${pose}.png`); await sleep(950);
     }
-    const wink = await film(1000, 'FLAG_WINK', { to: spot.to }); ok('FLAG: she winks and points', wink.some((f) => f.eyes === 'wink') && Math.max(swing(wink, 'arm_right'), swing(wink, 'arm_left')) > 45, wink.length); sound('FLAG', wink);
-    const smash = await film(1050, 'COMBO_SMASH', { power: 0.8, side: 1, to: spot.to });
-    ok('a combo throws both arms up, happy, and the pet sprints', smash.some((f) => f.eyes === 'happy' && f.mouth === 'cheer' && f.joints.arm_right > 95 && f.joints.arm_left < -95) && span(smash, id === 'desktop' ? (f) => f.x : (f) => f.y) > 60, [span(smash, (f) => f.x), span(smash, (f) => f.y)]); sound('COMBO', smash);
-    const area = await page.run(() => { const c = __nbs.character; return { left: c.at({ x: 500, y: 0 }).x, right: c.at({ x: 1250, y: 0 }).x, pet: c.pet.home, w: innerWidth }; });
-    ok('character and pet fit the stage', area.left > 0 && area.right < area.w && area.pet.x - area.pet.size / 2 - area.pet.rx > -2 && area.pet.x + area.pet.size / 2 + area.pet.rx < area.w + 2, area);
+    const area = await page.run(() => { const c = __nbs.character, b = c.box; return { x: c.cx, size: c.size, box: b, pet: c.pet.home, w: innerWidth }; });
+    ok('character and pet fit the stage', area.x - area.size * 0.3 > 0 && area.x + area.size * 0.3 < area.w && area.pet.x - area.pet.size / 2 - area.pet.rx > -2 && area.pet.x + area.pet.size / 2 + area.pet.rx < area.w + 2, area);
     ok('the FEVER circle stays on screen', await page.run(() => { const h = __nbs.character.pet.home; return h.body.x - h.body.rx - h.size / 2 >= 0 && h.body.rx > h.size; }));
-    await cue('FEVER_SCAN_ULT', { area: spot.area }); await sleep(900);
-    const dance = await film(2400, 'FEVER_DANCE'), orbit = await page.run(() => __nbs.character.pet.orbit);
-    ok('FEVER: star eyes, both arms go overhead in turn, legs kick', dance.at(-1).eyes === 'star' && dance.at(-1).mouth === 'cheer' && Math.max(...dance.map((f) => f.joints.arm_right)) > 110 && Math.min(...dance.map((f) => f.joints.arm_left)) < -110 && Math.max(swing(dance, 'leg_right'), swing(dance, 'leg_left')) > 15, Object.keys(LIMITS).map((k) => [k, swing(dance, k)]));
-    ok('the pet circles her in FEVER', orbit > 0.7, orbit); sound('FEVER', dance); await shot(`rig_${id}_fever.png`);
-    const out = await film(1100, 'STRIKE_RIGHT', { to: spot.to }); ok('a strike cuts into the dance', out.some((f) => f.move === 'STRIKE_RIGHT')); sound('FEVER into STRIKE', out);
-    await cue('IDLE_GROOVE'); await sleep(2400); const rest = await page.run(() => __nbs.character.pet.orbit); ok('the pet calms down with her', rest < 0.1, rest);
-    const hurt = await film(900, 'MISS_RECOIL'); await shot(`rig_${id}_miss.png`);
-    ok('a miss knocks both over', hurt.at(-1).hold === 'MISS_RECOIL' && hurt.at(-1).eyes === 'dizzy' && Math.max(...hurt.map((f) => Math.abs(f.joints.torso))) > 8 && Math.max(...hurt.map((f) => -f.joints.leg_left)) > 30 && Math.min(...hurt.map((f) => f.rot)) < -0.3, hurt.at(-1)); sound('MISS', hurt);
-    const win = await film(2000, 'VICTORY_ENCORE'); await shot(`rig_${id}_victory.png`);
-    ok('VICTORY: happy, cheering, arms waving high', win.at(-1).hold === 'VICTORY_ENCORE' && win.at(-1).eyes === 'happy' && win.at(-1).mouth === 'cheer' && win.at(-1).joints.arm_right > 80 && win.at(-1).joints.arm_left < -80 && swing(win.slice(-50), 'arm_right') > 4, win.at(-1)); sound('VICTORY', win);
+    await cue('COMBO_SMASH', { power: 0.8, side: 1, to: spot.to });
+    const smash = await film(600); ok('a combo kicks, then leaps, and the pet sprints', ['strike_r', 'fever'].every((p) => smash.some((f) => f.pose === p)) && span(smash, id === 'desktop' ? 'x' : 'y') > 60, [span(smash, 'x'), span(smash, 'y')]);
+    await cue('FEVER_DANCE'); const dance = await film(1000); const orbit = await page.run(() => __nbs.character.pet.orbit); ok('the pet circles while FEVER is hot', orbit > 0.7, orbit);
+    ok('reaching FEVER leaps once', dance.some((f) => f.pose === 'fever') && dance.filter((f, i) => i && f.pose !== dance[i - 1].pose).length <= 2, dance.length);
+    await sleep(1500); await still('FEVER while thinking', 1500, ['idle_a', 'idle_b'], big);
+    const rest = await page.run(() => __nbs.character.pet.orbit); ok('the pet calms down with her', rest < 0.1, rest); await shot(`pose_${id}_idle_b.png`);
+    ok('the next move strikes again', await strike('strike_l', 'STRIKE_LEFT'));
+    await cue('MISS_RECOIL'); const hurt = await film(500); await shot(`pose_${id}_miss.png`);
+    ok('a miss knocks both over', hurt.at(-1).pose === 'miss' && Math.min(...hurt.map((f) => f.rot)) < -0.3, hurt.at(-1));
+    await sleep(2200); await still('after a miss', 1000, ['miss'], big);
+    await cue('VICTORY_ENCORE'); await film(900); await shot(`pose_${id}_victory.png`); ok('pose victory', (await page.run(() => __nbs.character.pose)) === 'victory');
+    await sleep(2200); await still('after the clear', 1000, ['victory'], big);
   })),
 ]);
 
@@ -318,18 +297,18 @@ await Promise.all([
     const watch = (ms) => page.run((span) => { globalThis.__seen = new Promise((done) => {
       const { stage, board, character } = __nbs, bar = document.querySelector('.fever-bar'), score = document.getElementById('score'), t0 = performance.now(), v = { arcs: 0, to: null, orbs: 0, pushes: 0, punch: 0, ghost: 0, jolt: 0, rolls: new Set(), curtain: 0 };
       const f = () => {
-        v.arcs = Math.max(v.arcs, stage.arcs.length); v.to ??= stage.arcs[0]?.to; v.orbs = Math.max(v.orbs, stage.orbs.length); v.pushes = Math.max(v.pushes, board.pushes.size); const { arm_right: a, arm_left: b } = character.joints; v.from ??= [a, b]; v.punch = Math.max(v.punch, Math.abs(a - v.from[0]), Math.abs(b - v.from[1]));
-        if (character.dancer.moving) v.ghost++; if (bar.style.scale) v.jolt++; v.rolls.add(score.textContent); if (document.getElementById('wipe').getAnimations().length) v.curtain = performance.now() - t0;
+        v.arcs = Math.max(v.arcs, stage.arcs.length); v.to ??= stage.arcs[0]?.to; v.orbs = Math.max(v.orbs, stage.orbs.length); v.pushes = Math.max(v.pushes, board.pushes.size); v.punch = Math.max(v.punch, Math.abs(character.punch.x));
+        if (performance.now() - character.hitAt < 180) v.ghost++; if (bar.style.scale) v.jolt++; v.rolls.add(score.textContent); if (document.getElementById('wipe').getAnimations().length) v.curtain = performance.now() - t0;
         if (performance.now() - t0 < span) requestAnimationFrame(f); else done({ ...v, rolls: v.rolls.size });
       }; f(); }); }, ms);
     const seen = () => page.run(() => __seen), first = await page.run(nextMove), aim = await cell(first.i);
     await watch(1500); await move(first); const v = await seen();
     ok('a slime star flies to the tile that was hit', v.arcs > 0 && Math.hypot(v.to.x - aim.x, v.to.y - aim.y) < 1.5, [v.to, aim]);
     ok('neighbours get pushed', v.pushes > 4, v.pushes); ok('beads fly and jolt the FEVER bar', v.orbs > 1 && v.jolt > 0, [v.orbs, v.jolt]);
-    ok('the strike swings an arm far out', v.punch > 45 && v.ghost > 0, [v.punch, v.ghost]); ok('the score rolls up', v.rolls > 3, v.rolls);
+    ok('the strike bursts and trails', v.punch > 0.5 && v.ghost > 0, [v.punch, v.ghost]); ok('the score rolls up', v.rolls > 3, v.rolls);
     await sleep(900); // everything comes to rest by itself
-    const rest = await page.run(() => ({ arcs: __nbs.stage.arcs.length, orbs: __nbs.stage.orbs.length, pushes: __nbs.board.pushes.size, moving: __nbs.character.dancer.moving, bar: document.querySelector('.fever-bar').style.scale, score: document.getElementById('score').textContent.replace(/\D/g, '') === String(__nbs.game.score), meter: Math.abs(parseFloat(document.getElementById('meter').style.transform.slice(7)) - __nbs.game.meter / 100) }));
-    ok('it all settles on the true numbers', !rest.arcs && !rest.orbs && !rest.pushes && !rest.moving && !rest.bar && rest.score && rest.meter < 0.001, rest);
+    const rest = await page.run(() => ({ arcs: __nbs.stage.arcs.length, orbs: __nbs.stage.orbs.length, pushes: __nbs.board.pushes.size, punch: Math.abs(__nbs.character.punch.x), bar: document.querySelector('.fever-bar').style.scale, score: document.getElementById('score').textContent.replace(/\D/g, '') === String(__nbs.game.score), meter: Math.abs(parseFloat(document.getElementById('meter').style.transform.slice(7)) - __nbs.game.meter / 100) }));
+    ok('it all settles on the true numbers', !rest.arcs && !rest.orbs && !rest.pushes && rest.punch < 0.02 && !rest.bar && rest.score && rest.meter < 0.001, rest);
     await watch(900); await track(2); const w = await seen(); ok('a curtain wipes between tracks and leaves', w.curtain > 0 && w.curtain < 800 && (await state()).id === 'cyber', w.curtain);
     await page.run(() => document.getElementById('motion').click()); await sleep(80);
     const calm = await page.run(nextMove); await watch(900); await move(calm); await sleep(200); await page.run(() => document.getElementById('retry').click()); const c = await seen();
@@ -362,7 +341,7 @@ await Promise.all([
     }
     await sleep(500); await shot(`x_landscape_${width}.png`);
   })),
-  scenario('Phone 390×740 in Safari', { width: 390, height: 740, scale: 2, mobile: true }, 7, async ({ page, ok, fits }) => { await roomy(page, ok, 215, 260, 170); await fits('start'); const o = await page.run(screen, 0, 0); ok('one screen', o.scroll <= 0 && !o.out.length, o); }),
+  scenario('Phone 390×740 in Safari', { width: 390, height: 740, scale: 2, mobile: true }, 7, async ({ page, ok, fits }) => { await roomy(page, ok, 215, 245); await fits('start'); const o = await page.run(screen, 0, 0); ok('one screen', o.scroll <= 0 && !o.out.length, o); }),
 ]);
 
 // Smoothness is measured alone, in the busiest act, with a phone's screen and a processor slowed four times.

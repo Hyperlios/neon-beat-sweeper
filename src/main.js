@@ -3,7 +3,7 @@ import { AudioEngine } from './audio.js';
 import { BoardView } from './board.js';
 import { Stage } from './stage.js';
 import { actAt } from './world.js';
-import { RigCharacter as Character } from './character_rig.js'; // the one line to change for a new character
+import { SlimeCharacter as Character } from './character_slime.js'; // the one line to change for a new character
 import { STRINGS } from './i18n.js';
 import { Spring } from './spring.js';
 
@@ -29,7 +29,6 @@ const board = new BoardView(canvas);
 const stage = new Stage($('back'), $('fx'), character);
 
 let game, track, mode = 'sweep', touch = null, last = performance.now(), feverUntil = 0, shownScore = 0, resultTimer = 0, feverOn = false, second = -1, pulseOn = false, shoutEnd = 0, shoutWeight = 0, strikes = 0;
-let actedAt = 0, tenseUntil = 0, over = { i: -1, t: 0 }; // what her mood is read from
 // The act on stage, the acts already announced this run, and the magnified view for small screens.
 let actNow = -1, seen = new Set(), zoom = 1, pan = { x: 0, y: 0 };
 const HOLD = 260, SLIP = 10, ZOOM = 1.5;
@@ -134,7 +133,7 @@ function newGame(index = TRACKS.indexOf(track)) {
   shownScore = 0; roll = null; filling = false; barSpring.set(0); feverUntil = shoutEnd = 0; second = -1; endTouch();
   $('result').hidden = $('broken').hidden = true;
   $('hint').classList.remove('gone');
-  stage.clearEffects(); stage.world.reset(); character.reset(performance.now()); strikes = 0; actedAt = performance.now(); tenseUntil = 0;
+  stage.clearEffects(); stage.world.reset(); character.reset(performance.now()); strikes = 0;
   actNow = -1; seen.clear(); zoom = 1;
   audio.stop(); audio.setTrack(track); audio.setProgress(0, false);
   board.reset(game);
@@ -224,25 +223,8 @@ function scan() {
   feverUntil = Math.max(feverUntil, t + beatMs() * 8); // the light show outlives the charge by two bars
   handle(game.scan(), t);
 }
-/** A closed tile next to a visible 3, 4 or 5 that still misses a flag. Reads only what the player can see. */
-function risky(i) {
-  if (i < 0 || game.open[i] || game.flag[i]) return false;
-  return game.near[i].some((n) => game.open[n] && game.number[n] >= 3 && game.number[n] > game.near[n].filter((k) => game.flag[k]).length);
-}
-/** Between moves she follows the player: tense over a dangerous tile, thoughtful after four quiet seconds, dancing otherwise. */
-function followMood(now) {
-  const spot = touch ? touch.i : board.hover >= 0 ? board.hover : board.cursor;
-  if (spot !== over.i) over = { i: spot, t: now };
-  const dwell = now - over.t, wary = dwell > (touch ? 90 : 260) && dwell < 3200 && risky(spot);
-  character.trigger(wary || now < tenseUntil ? 'TENSION' : now - actedAt > 4000 ? 'THINKING' : 'IDLE_GROOVE', now);
-}
 function handle(event, t) {
   board.play(event, t);
-  const target = event.origin ?? event.i;
-  if (target >= 0) { const p = board.centre(target); character.look(p.x, p.y); }
-  actedAt = t;
-  // A 3, 4 or 5 turns up: she tenses under the strike. A lock or a safe chain lets her breathe out.
-  if (event.type === 'open' && !event.scan && event.cells.length < 5) { if (event.cells.some((c) => game.number[c.i] >= 3)) tenseUntil = t + 2600; } else if (event.type !== 'unlock') tenseUntil = 0;
   const { heart, slot, hero } = stage, big = hero ? 25 : stage.wide ? Math.min(58, 26 + slot.h * 0.09) : Math.min(31, 16 + slot.h * 0.08);
   // One headline at a time; a bigger moment is never covered by a smaller one. On phones it runs across her chest, below the face.
   const shout = (text, { weight = 1, ...options } = {}) => {
@@ -271,7 +253,7 @@ function handle(event, t) {
       stage.ring(t, heart.x, heart.y, slot.h * 0.55, track.colors[1], 620, true); stage.ring(t + 90, heart.x, heart.y, slot.h * 0.7, track.colors[2], 620, true);
       stage.rim(t, 0.35 + 0.4 * Math.min(1, n / 24));
       if (!event.win) feedFever(t, event.cells);
-    } else if (!event.scan) character.trigger(side ? 'STRIKE_RIGHT' : 'STRIKE_LEFT', t, { to: board.centre(event.origin) });
+    } else if (!event.scan) character.trigger(side ? 'STRIKE_RIGHT' : 'STRIKE_LEFT', t);
     if (!event.scan) stage.arc(t, board.centre(event.origin), Math.min(1, n / 24));
     if (event.feverStart) {
       audio.riser(); character.trigger('FEVER_DANCE', t);
@@ -492,9 +474,9 @@ function frame(now) {
   const show = game.state !== 'lost' && (game.fever || now < feverUntil || game.state === 'won');
   if (show !== feverOn) {
     feverOn = show;
+    if (!show && game.state === 'playing') character.trigger('IDLE_GROOVE', now);
   }
   const live = game.state === 'playing';
-  if (game.state === 'playing' && !show) followMood(now);
   followAct(now);
   stage.draw(now, dt, { beat, spectrum: audio.getSpectrum(), fever: show, energy: live ? 0.35 + game.progress * 0.65 : game.state === 'won' ? 1 : 0.2 });
   board.draw(now, ph, { fever: show, onBeat: live && isOnBeat(ph) });
