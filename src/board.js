@@ -1,6 +1,6 @@
 // High-DPI canvas renderer for the grid. Cell faces are cached as sprites, so a frame is mostly drawImage calls.
 
-export const NUMBER_COLORS = ['', '#5AB8FF', '#4DFF88', '#FF5470', '#C39BFF', '#FFA23A', '#2FF5E4', '#FFF06A', '#FFFFFF'];
+export const NUMBER_COLORS = ['', '#5AB8FF', '#4DFF88', '#FF6E88', '#C39BFF', '#FFA23A', '#2FF5E4', '#FFF06A', '#FFFFFF'];
 const FONT = '"NBS Kanit", "Arial Black", sans-serif';
 const TAU = Math.PI * 2;
 const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
@@ -9,8 +9,9 @@ const outBack = (t) => 1 + 2.4 * (t - 1) ** 3 + 1.4 * (t - 1) ** 2;
 const popOut = (t) => 0.55 + 0.45 * (1 + 4.13 * (t - 1) ** 3 + 3.13 * (t - 1) ** 2);
 /** 1.6 → 0.86 → 1: the lock star slamming down. */
 const slam = (t) => (t < 0.42 ? 1.6 - 0.74 * (t / 0.42) ** 1.6 : 1 - 0.14 * (1 - (t - 0.42) / 0.58) ** 2);
-const POP = 280, SLAM = 300, PUSH = 160;
-export const FLIGHT = 140; // ms the performer's star needs to reach the tile
+const POP = 145, SLAM = 220, PUSH = 145;
+/** How long the first ring of an opening waits before the next one starts; a chain never runs longer than 240 ms. */
+export const stagger = (d) => Math.min(d * 14, 240);
 
 export function rgba(hex, a) {
   const n = parseInt(hex.slice(1), 16);
@@ -33,6 +34,7 @@ export class BoardView {
     this.cursor = -1;
     this.press = -1;
     this.reduced = false;
+    this.act = 0;
     this.reset(null);
   }
 
@@ -45,9 +47,9 @@ export class BoardView {
     this.pushes = new Map(); // closed tiles being shoved aside by an opening next to them
     this.over = { i: -1, t: 0, from: -1 };
     this.ripples = [];
-    this.scan = null;
-    this.hover = this.press = -1;
-    if (game) { this.colors = game.track.colors; this.layout(this.width || 480); }
+    this.lap = null;
+    this.cursor = this.hover = this.press = -1;
+    if (game) { this.colors = game.track.colors; this.act = 0; }
   }
 
   /** width: CSS pixels available. Snaps cells to whole device pixels to keep edges crisp. */
@@ -56,7 +58,7 @@ export class BoardView {
     this.width = width;
     const dpr = Math.min(3, globalThis.devicePixelRatio || 1);
     const pad = Math.round(7 * dpr);
-    const cell = Math.floor((width * dpr - pad * 2) / this.game.cols);
+    const cell = Math.max(1, Math.floor((width * dpr - pad * 2) / this.game.cols));
     this.dpr = dpr; this.pad = pad; this.cell = cell;
     this.canvas.width = cell * this.game.cols + pad * 2;
     this.canvas.height = cell * this.game.rows + pad * 2;
@@ -91,19 +93,15 @@ export class BoardView {
     const [c1, c2, c3] = this.colors, s = this.cell, gap = Math.max(1, Math.round(s * 0.045)), r = s * 0.17;
     const face = (g, alt) => {
       const w = s - gap * 2, lip = Math.max(2, Math.round(s * 0.09));
-      g.fillStyle = '#0A0420';
+      g.fillStyle = '#1A1042';
       g.beginPath(); g.roundRect(gap, gap, w, w, r); g.fill();
-      const body = g.createLinearGradient(0, gap, 0, s - gap);
-      body.addColorStop(0, alt ? '#5140A6' : '#483899');
-      body.addColorStop(0.5, alt ? '#38297F' : '#322475');
-      body.addColorStop(1, alt ? '#2A1D66' : '#251A5C');
-      g.fillStyle = body;
+      g.fillStyle = alt ? '#413182' : '#392A79';
       g.beginPath(); g.roundRect(gap, gap, w, w - lip, r); g.fill();
       g.save(); g.clip();
-      g.fillStyle = 'rgba(255,255,255,.11)';
+      g.fillStyle = 'rgba(255,255,255,.046)';
       g.beginPath(); g.moveTo(0, 0); g.lineTo(s * 0.62, 0); g.lineTo(s * 0.34, s); g.lineTo(0, s); g.fill();
       g.restore();
-      g.strokeStyle = 'rgba(255,255,255,.3)'; g.lineWidth = Math.max(1, s * 0.03); g.lineCap = 'round';
+      g.strokeStyle = 'rgba(255,255,255,.2)'; g.lineWidth = Math.max(1, s * 0.03); g.lineCap = 'round';
       g.beginPath(); g.moveTo(gap + r, gap + g.lineWidth); g.lineTo(s - gap - r, gap + g.lineWidth); g.stroke();
     };
     this.faces = [this.sprite((g) => face(g, false)), this.sprite((g) => face(g, true))];
@@ -113,13 +111,15 @@ export class BoardView {
       g.shadowColor = c3; g.shadowBlur = s * 0.12;
       g.beginPath(); g.roundRect(inset, inset, s - inset * 2, s - inset * 2 - lip, r * 0.75); g.stroke();
     });
+    this.inset = gap + 1; this.lip = lip; this.tileRadius = r;
+    this.print();
     const outline = (color, blur) => this.sprite((g) => {
       g.strokeStyle = color; g.lineWidth = Math.max(2, s * 0.075);
       g.shadowColor = color; g.shadowBlur = blur;
       g.beginPath(); g.roundRect(gap, gap, s - gap * 2, s - gap * 2, r); g.stroke();
     }, Math.ceil(s * 0.3));
-    this.hoverRing = outline(c2, s * 0.22);
-    this.hintRing = outline('#FFFFFF', s * 0.2);
+    this.hoverRing = outline(c2, 0);
+    this.hintRing = outline('#FFFFFF', 0);
     this.well = this.sprite((g) => {
       g.fillStyle = '#0D0726';
       g.beginPath(); g.roundRect(gap, gap, s - gap * 2, s - gap * 2, r * 0.7); g.fill();
@@ -133,9 +133,7 @@ export class BoardView {
       const y = s / 2 + (m.actualBoundingBoxAscent - m.actualBoundingBoxDescent) / 2;
       const x = s / 2 + (m.actualBoundingBoxLeft - m.actualBoundingBoxRight) / 2;
       g.fillStyle = color;
-      g.shadowColor = rgba(color, 0.55); g.shadowBlur = s * 0.12;
       g.fillText(String(n), x, y);
-      g.shadowBlur = 0; g.fillText(String(n), x, y);
     }) : null));
     this.lockSprite = this.sprite((g) => this.drawLock(g, s, c2, c1), Math.ceil(s * 0.2));
     this.mineSprite = this.sprite((g) => this.drawMine(g, s, '#FF2E7E', '#35F3FF'), Math.ceil(s * 0.2));
@@ -149,12 +147,11 @@ export class BoardView {
   drawLock(g, s, fill) {
     const x = s / 2, y = s * 0.5;
     g.lineJoin = 'round';
-    star(g, x, y, s * 0.43, 0.56);
-    g.shadowColor = fill; g.shadowBlur = s * 0.26;
-    g.strokeStyle = '#14072F'; g.lineWidth = s * 0.17; g.stroke();
+    star(g, x, y, s * 0.395, 0.56);
+
+    g.strokeStyle = '#14072F'; g.lineWidth = s * 0.135; g.stroke();
     g.fillStyle = fill; g.fill();
-    g.shadowBlur = 0;
-    g.strokeStyle = '#FFFFFF'; g.lineWidth = s * 0.05; g.stroke();
+    g.strokeStyle = '#FFFFFF'; g.lineWidth = s * 0.038; g.stroke();
     g.fillStyle = '#14072F';
     g.save(); g.translate(x - s * 0.065, y + s * 0.105); g.rotate(-0.35);
     g.beginPath(); g.ellipse(0, 0, s * 0.09, s * 0.068, 0, 0, TAU); g.fill(); g.restore();
@@ -182,47 +179,79 @@ export class BoardView {
   play(event, t) {
     const cols = this.game.cols;
     if (event.cells && event.type === 'open') {
-      for (const { i, d } of event.cells) { this.openAt.set(i, t + Math.min(d * 18, 420)); this.pushes.delete(i); }
-      this.shove(event.cells.map(({ i, d }) => ({ i, at: t + Math.min(d * 18, 420) })), event.cells.length >= 6 ? 3 : 2.4);
-      // The performer's star sets the wave off when it lands; a scan has no star.
-      this.ripples.push({ i: event.origin, t: event.scan || this.reduced ? t : t + FLIGHT, reach: Math.max(1.6, ...event.cells.map((c) => c.d + 1.4)), big: event.cells.length >= 6 });
-    } else if (event.type === 'lock' || event.type === 'scan') this.lockAt.set(event.i, t + (event.type === 'scan' ? 420 : 0));
+      for (const { i, d } of event.cells) { this.openAt.set(i, t + stagger(d)); this.pushes.delete(i); }
+      this.shove(event.cells.map(({ i, d }) => ({ i, at: t + stagger(d) })), event.cells.length >= 6 ? 3 : 2.4);
+      if (this.ripples.length >= 4) this.ripples.shift();
+      this.ripples.push({ i: event.origin, t, reach: Math.max(1.6, ...event.cells.map((c) => c.d + 1.4)), big: event.cells.length >= 6 });
+    } else if (event.type === 'lock' || event.type === 'scan') this.lockAt.set(event.i, t);
     else if (event.type === 'hint') for (const i of event.cells) this.hintAt.set(i, t);
     else if (event.type === 'miss') {
       const ox = event.i % cols, oy = Math.floor(event.i / cols);
       for (const i of event.cells) this.mineAt.set(i, t + (i === event.i ? 0 : 160 + Math.hypot(i % cols - ox, Math.floor(i / cols) - oy) * 42));
       this.ripples.push({ i: event.i, t, reach: cols, big: true, miss: true });
     }
-    if (event.scan || event.type === 'scan') this.scan = { t };
-    if (event.win) {
-      const last = event.origin, ox = last % cols, oy = Math.floor(last / cols);
-      for (let i = 0; i < this.game.size; i++) if (this.game.mine[i])
-        this.lockAt.set(i, t + 240 + Math.hypot(i % cols - ox, Math.floor(i / cols) - oy) * 45);
-    }
+    // The mines nobody marked stay shut until the finale turns them over one by one.
+    if (event.win) for (const i of event.left) this.lockAt.set(i, Infinity);
   }
 
-  draw(t, phase, { fever, onBeat }) {
+  /** The finale: the mine under tile i turns into a star at time t. */
+  bloom(i, t) { this.lockAt.set(i, t); }
+  /** FEVER begins: two lights run round the frame from the top and meet at the bottom after `ms`. */
+  circle(t, ms) { this.lap = { t, ms }; }
+
+  /** One flat poster runs across all closed tiles; the act decides how much of it is printed. */
+  setAct(act) {
+    if (act === this.act) return;
+    this.act = act;
+    if (this.game) this.print();
+  }
+  print() {
+    const { canvas, colors: [c1, c2, c3], act } = this, W = canvas.width, H = canvas.height;
+    const c = this.poster ||= document.createElement('canvas');
+    c.width = W; c.height = H;
+    const g = c.getContext('2d'), id = this.game.track.id, R = W * 0.74;
+    const ink = [c1, c3, c2, c1, c3];
+    g.fillStyle = [c2, c1, c1, c2, c1][act]; g.fillRect(0, 0, W, H);
+    if (id === 'candy') for (let k = 0; k < 7; k++) { g.fillStyle = ink[(k + act) % 5]; g.beginPath(); g.arc(W / 2, H / 2, R * (1 - k / 7), 0, TAU); g.fill(); }
+    else if (id === 'cyber') for (let k = 0; k < 6; k++) {
+      g.fillStyle = ink[(k + act) % 5]; g.beginPath(); g.moveTo(0, H);
+      for (let x = 0; x <= 24; x++) g.lineTo((x / 24) * W, H * (0.1 + k * 0.16) + Math.sin(x / 24 * TAU * 1.5 + k * 0.9) * H * 0.06);
+      g.lineTo(W, H); g.fill();
+    } else for (let k = 0; k < 12; k++) {
+      const a = (k / 12) * TAU - 0.4;
+      g.fillStyle = ink[(k + act) % 5]; g.beginPath(); g.moveTo(W * 0.3, H * 0.7);
+      g.lineTo(W * 0.3 + Math.cos(a) * W * 2, H * 0.7 + Math.sin(a) * W * 2); g.lineTo(W * 0.3 + Math.cos(a + 0.36) * W * 2, H * 0.7 + Math.sin(a + 0.36) * W * 2); g.fill();
+    }
+    // Bake the ink into matte keys once per act. The mask keeps the print
+    // precisely inside the rounded faces and leaves every open pixel untouched.
+    const keys = this.keys ||= document.createElement('canvas');
+    keys.width = W; keys.height = H;
+    const ctx = keys.getContext('2d'), s = this.cell, q = this.inset;
+    ctx.beginPath();
+    for (let i = 0; i < this.game.size; i++) {
+      const col = i % this.game.cols, row = Math.floor(i / this.game.cols);
+      const x = this.pad + col * s, y = this.pad + row * s;
+      ctx.drawImage(this.faces[(col + row) % 2], x, y);
+      ctx.roundRect(x + q, y + q, s - q * 2, s - q * 2 - this.lip, this.tileRadius);
+    }
+    ctx.clip(); ctx.globalAlpha = .10;
+    ctx.drawImage(c, 0, 0);
+  }
+
+  /**
+   * charge: 0–1, how far the light on the frame has climbed (the FEVER meter, or what is left of FEVER).
+   */
+  draw(t, phase, { fever, onBeat, charge = 0 }) {
     const { g, game, cell: s, pad } = this;
     if (!game) return;
-    const W = this.canvas.width, H = this.canvas.height, [c1, c2, c3] = this.colors;
+    const W = this.canvas.width, H = this.canvas.height, [, c2, c3] = this.colors;
     const pulse = Math.exp(-phase * 4), soft = this.reduced ? 0.3 : 1, dpr = this.dpr, over = this.over;
     if (over.i !== this.hover) this.over = Object.assign(over, { from: over.i, i: this.hover, t });
     g.clearRect(0, 0, W, H);
     g.fillStyle = '#070316';
     g.beginPath(); g.roundRect(0, 0, W, H, pad * 1.6); g.fill();
-    // Frame: track gradient, or a flowing rainbow in FEVER.
-    let frame;
-    if (fever) {
-      frame = g.createConicGradient(this.reduced ? 0 : (t / 900) % TAU, W / 2, H / 2);
-      for (let k = 0; k <= 6; k++) frame.addColorStop(k / 6, `hsl(${(k * 60 + 320) % 360} 100% 62%)`);
-    } else {
-      frame = g.createLinearGradient(0, 0, W, H);
-      frame.addColorStop(0, c1); frame.addColorStop(0.5, c2); frame.addColorStop(1, c3);
-    }
-    g.strokeStyle = frame; g.lineWidth = Math.max(2, pad * (fever ? 0.6 : 0.36));
-    g.globalAlpha = fever ? 1 : 0.7 + 0.3 * pulse * soft;
-    g.beginPath(); g.roundRect(pad * 0.4, pad * 0.4, W - pad * 0.8, H - pad * 0.8, pad * 1.3); g.stroke();
-    g.globalAlpha = 1;
+    this.drawFrame(t, pulse * soft, fever, clamp(charge));
+    this.ripples = this.ripples.filter((r) => t - r.t < 640);
 
     const ended = game.state === 'lost' || game.state === 'won';
     for (let i = 0; i < game.size; i++) {
@@ -240,7 +269,7 @@ export class BoardView {
         }
         const n = game.number[i];
         if (n) this.put(this.numbers[n], x, y, jump);
-        if (i === this.cursor || (i === this.hover && n && !ended)) this.put(this.hoverRing, x, y, 1, i === this.cursor ? 0.9 : 0.28);
+        if (i === this.cursor && !ended) this.put(this.hoverRing, x, y, 1, 0.85);
         continue;
       }
       const shove = this.pushes.get(i);
@@ -250,10 +279,10 @@ export class BoardView {
         else if (k > 0) { const far = Math.sin(k * TAU) * (1 - k) * shove.far * dpr; x += shove.x * far; y += shove.y * far; }
       }
       const down = i === this.press && !game.flag[i] ? 0.92 : this.lift(i, t);
-      this.put(this.faces[(cx + cy) % 2], x, y, down);
-      const wave = 0.5 + 0.5 * Math.sin((cx + cy) * 0.55 - phase * TAU);
-      g.globalAlpha = 0.2 + soft * (0.24 * pulse + 0.12 * wave) + (fever ? 0.16 : 0);
-      this.put(this.glow, x, y, down, g.globalAlpha);
+      const sx = pad + cx * s, sy = pad + cy * s, shift = s * (1 - down) / 2;
+      g.drawImage(this.keys, sx, sy, s, s, x + shift, y + shift, s * down, s * down);
+      const light = this.lit(cx, cy, t);
+      if (light) this.put(this.glow, x, y, down, light);
       if (i === over.i && !this.reduced && !ended && t - over.t < 340) this.gloss(x, y, (t - over.t) / 340);
       const hint = t - (this.hintAt.get(i) ?? -1e9);
       if (hint < 320) this.put(this.hintRing, x, y, 1, 1 - hint / 320);
@@ -264,8 +293,8 @@ export class BoardView {
         const a = t - (this.lockAt.get(i) ?? -1e9);
         if (a >= 0) {
           const k = this.reduced ? 1 : clamp(a / SLAM);
-          this.put(this.lockSprite, x, y, k < 1 ? slam(k) : 1 + (this.reduced ? 0 : 0.045 * pulse), wrong ? 0.45 : clamp(k * 3));
-          if (a < 380 && !this.reduced) this.sparkle(x + s / 2, y + s / 2, a / 380, c2);
+          this.put(this.lockSprite, x, y, k < 1 ? Math.min(1.05, slam(k)) : 1, wrong ? 0.45 : clamp(k * 3));
+          if (a < 145 && !this.reduced) this.sparkle(x + s / 2, y + s / 2, a / 145, c2);
         }
         if (wrong && mineAge >= 0) g.drawImage(this.wrongSprite, x, y);
       } else if (mineAge >= 0) {
@@ -276,22 +305,6 @@ export class BoardView {
       }
       if ((i === this.hover && !ended) || i === this.cursor) this.put(this.hoverRing, x, y, down, 1);
     }
-    // Two star rings leave a fresh lock at the moment it hits the tile.
-    if (!this.reduced) for (const [i, at] of this.lockAt) {
-      const a = t - at - SLAM * 0.42;
-      if (a < 0 || a > 460 || !game.flag[i]) continue;
-      const x = pad + (i % game.cols + 0.5) * s, y = pad + (Math.floor(i / game.cols) + 0.5) * s;
-      for (let n = 0; n < 2; n++) {
-        const k = (a - n * 80) / 380;
-        if (k <= 0 || k >= 1) continue;
-        g.globalAlpha = (1 - k) ** 1.4; g.strokeStyle = n ? c3 : c2; g.lineWidth = Math.max(1.5, s * 0.07 * (1 - k)); g.lineJoin = 'round';
-        star(g, x, y, s * (0.42 + (1 - (1 - k) ** 2) * (n ? 0.5 : 0.75)), 0.55); g.stroke();
-      }
-      g.globalAlpha = 1;
-    }
-
-    this.drawRipples(t);
-    if (this.scan) this.drawScan(t, W, H);
     // A thin tick on the frame shows the beat window without touching the numbers.
     if (onBeat && !ended) { g.fillStyle = '#FFFFFF'; g.globalAlpha = 0.85; g.fillRect(W / 2 - s * 0.5, 0, s, Math.max(2, pad * 0.3)); g.globalAlpha = 1; }
   }
@@ -342,49 +355,64 @@ export class BoardView {
   }
 
   sparkle(x, y, k, color) {
-    const { g, cell: s } = this, len = s * (0.4 + k * 0.95), w = s * 0.075 * (1 - k);
-    g.fillStyle = '#FFFFFF'; g.globalAlpha = 1 - k; g.shadowColor = color; g.shadowBlur = s * 0.2;
+    const { g, cell: s } = this, len = s * (0.28 + k * 0.18), w = s * 0.075 * (1 - k);
+    g.fillStyle = '#FFFFFF'; g.globalAlpha = 1 - k; g.shadowColor = color; g.shadowBlur = 0;
     for (const [dx, dy] of [[len, w], [w, len]]) { g.beginPath(); g.moveTo(x - dx, y); g.lineTo(x, y - dy); g.lineTo(x + dx, y); g.lineTo(x, y + dy); g.fill(); }
     g.globalAlpha = 1; g.shadowBlur = 0;
   }
 
-  drawRipples(t) {
-    const { g, cell: s, pad } = this, cols = this.game.cols;
-    this.ripples = this.ripples.filter((r) => t - r.t < 700);
-    if (this.reduced || !this.ripples.length) return;
-    g.save();
-    g.beginPath(); g.rect(pad, pad, this.canvas.width - pad * 2, this.canvas.height - pad * 2); g.clip();
-    g.globalCompositeOperation = 'lighter';
+  /** How much a passing wave lights the edge of a closed tile. Opened tiles never get any of it. */
+  lit(cx, cy, t) {
+    if (this.reduced) return 0;
+    let sum = 0;
     for (const r of this.ripples) {
-      if (t < r.t) continue;
-      const k = (t - r.t) / 700, e = 1 - (1 - k) ** 2.2;
-      const x = pad + (r.i % cols + 0.5) * s, y = pad + (Math.floor(r.i / cols) + 0.5) * s;
-      const rings = r.big ? 3 : 1;
-      for (let n = 0; n < rings; n++) {
-        g.strokeStyle = r.miss ? ['#FF2E63', '#FFFFFF', '#FF3E9D'][n] : [this.colors[2], this.colors[0], this.colors[1]][n];
-        g.globalAlpha = (1 - k) ** 1.6 * (0.75 - n * 0.18);
-        g.lineWidth = s * (0.16 - n * 0.04) * (1 - k * 0.6);
-        g.beginPath(); g.arc(x, y, Math.max(1, e * r.reach * s - n * s * 0.35), 0, TAU); g.stroke();
-      }
+      const k = (t - r.t) / 640;
+      if (k < 0) continue;
+      const d = Math.hypot(cx - (r.i % this.game.cols), cy - Math.floor(r.i / this.game.cols));
+      const off = d - (1 - (1 - k) ** 2) * r.reach;
+      sum += Math.exp(-off * off * 1.3) * (1 - k) * (r.big ? 0.8 : 0.6);
     }
-    g.restore();
+    return Math.min(0.8, sum);
   }
 
-  drawScan(t, W, H) {
-    const k = (t - this.scan.t) / 620;
-    if (k >= 1) { this.scan = null; return; }
-    const { g, cell: s, pad } = this, span = W + H * 0.5, x = -H * 0.5 + (span + s * 4) * k - s * 2;
-    g.save();
-    g.beginPath(); g.roundRect(pad * 0.6, pad * 0.6, W - pad * 1.2, H - pad * 1.2, pad); g.clip();
-    g.globalCompositeOperation = 'lighter';
-    const beam = (at, w, color, a) => {
-      g.globalAlpha = a; g.fillStyle = color;
-      g.beginPath(); g.moveTo(at + H * 0.5, 0); g.lineTo(at + H * 0.5 + w, 0); g.lineTo(at + w, H); g.lineTo(at, H); g.fill();
+  /** The frame is the FEVER meter: light climbs both sides from the bottom centre and meets at the top. */
+  drawFrame(t, pulse, fever, charge) {
+    const { g, pad, colors: [c1, c2, c3] } = this, W = this.canvas.width, H = this.canvas.height;
+    const a = pad * 0.42, r = pad * 1.3, x = W - a, y = H - a, mid = W / 2;
+    const half = (mid - a - r) * 2 + (H - a * 2 - r * 2) + Math.PI * r;
+    const side = () => {
+      g.beginPath(); g.moveTo(mid, y); g.lineTo(x - r, y); g.arcTo(x, y, x, y - r, r);
+      g.lineTo(x, a + r); g.arcTo(x, a, x - r, a, r); g.lineTo(mid, a); g.stroke();
     };
-    beam(x - s * 2.6, s * 2.6, this.colors[0], 0.2);
-    beam(x - s * 1.2, s * 1.2, this.colors[2], 0.32);
-    beam(x - s * 0.1, s * 0.34, '#FFFFFF', 0.95);
-    beam(x + s * 0.34, s * 0.5, this.colors[1], 0.5);
-    g.restore();
+    const both = () => { side(); g.save(); g.translate(W, 0); g.scale(-1, 1); side(); g.restore(); };
+    let light;
+    if (fever) {
+      light = g.createConicGradient(this.reduced ? 0 : (t / 900) % TAU, mid, H / 2);
+      for (let k = 0; k <= 6; k++) light.addColorStop(k / 6, `hsl(${(k * 60 + 320) % 360} 100% 62%)`);
+    } else {
+      light = g.createLinearGradient(0, H, 0, 0);
+      light.addColorStop(0, c1); light.addColorStop(0.55, c2); light.addColorStop(1, c3);
+    }
+    g.lineCap = 'butt'; g.strokeStyle = light;
+    g.lineWidth = Math.max(2, pad * 0.3); g.globalAlpha = fever ? 1 : 0.32 + 0.08 * pulse; both();
+    if (charge > 0.004) {
+      const full = charge > 0.995 || fever;
+      g.lineWidth = Math.max(3, pad * (full ? 0.72 + 0.12 * pulse : 0.62)); g.globalAlpha = 1;
+      g.setLineDash([half * charge, half * 2]); both();
+      if (!full) { // a white head shows where the light has got to
+        const head = pad * 1.2; g.strokeStyle = '#FFFFFF';
+        g.setLineDash([Math.min(head, half * charge), half * 2]); g.lineDashOffset = -Math.max(0, half * charge - head); both();
+      }
+    }
+    if (this.lap) {
+      const k = (t - this.lap.t) / this.lap.ms, tail = half * 0.16;
+      if (k >= 1.1) this.lap = null;
+      else if (k >= 0 && !this.reduced) {
+        const from = half * (1 - k); g.strokeStyle = '#FFFFFF'; g.lineWidth = pad * 0.8; g.globalAlpha = clamp((1.1 - k) * 8);
+        g.setLineDash([0, Math.max(0, from), Math.max(0, Math.min(tail, half - from + Math.min(0, from))), half * 2]); g.lineDashOffset = 0; both();
+      }
+    }
+    g.setLineDash([]); g.lineDashOffset = 0; g.globalAlpha = 1;
   }
+
 }

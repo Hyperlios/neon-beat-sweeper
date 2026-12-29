@@ -3,10 +3,11 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import * as E from '../src/engine.js';
 import { STRINGS } from '../src/i18n.js';
-import { World, ACT_AT, actAt, wakeAt } from '../src/world.js';
-import { CharacterStage, STATES } from '../src/character_stage.js';
-import { SlimeCharacter, CLIPS } from '../src/character_slime.js';
-import { Spring } from '../src/spring.js';
+import { World } from '../src/world.js';
+import { NUMBER_COLORS } from '../src/board.js';
+import { ACT_AT, actFor, Conductor, Breath } from '../src/acts.js';
+import { COLS, ROWS, MOST, WaveField } from '../src/field.js';
+import { outline, Contour } from '../src/contour.js';
 
 const { TRACKS, RULES, Game, deduce } = E;
 const neighbours = (cols, rows, i) => E.neighbours(cols, rows)[i];
@@ -192,9 +193,9 @@ for (const [track, least] of TRACKS.map((t) => [t, { 9: 12, 12: 21, 15: 32 }[t.c
       const seed = 50_000 + k * 104_729, first = pick(k), at = `${spot} ${first}, seed ${seed}`;
       const g = new Game(track, seed); g.sweep(first, false);
       times.push(Math.min(...[0, 1].map(() => { const again = new Game(track, seed), t0 = performance.now(); again.sweep(first, false); return performance.now() - t0; })));
-      const look = firstLook(g), cap = track.cols === 9 ? RULES.opening.stretch : RULES.opening.most;
+      const look = firstLook(g), cap = RULES.opening.most;
       assert.ok(look.count < look.box && look.count <= look.box * RULES.opening.fill, `solid block: ${at}`);
-      assert.ok(look.anchors >= 1, `no single-number start: ${at}`);
+      assert.ok(look.anchors >= 2, `too few single-number anchors: ${at}`);
       assert.ok(look.freed.length && look.freed.every((i) => !g.mine[i]), `the start leads nowhere: ${at}`);
       assert.ok(look.count >= least && g.progress <= cap + 1e-9, `${look.count} cells: ${at}`);
       assert.ok(solve(new Game(track, seed), first), `needs a guess: ${at}`);
@@ -204,104 +205,168 @@ for (const [track, least] of TRACKS.map((t) => [t, { 9: 12, 12: 21, 15: 32 }[t.c
     return `${times.length} boards, ${min}–${max} cells, fill ≤ ${fill.toFixed(2)}, anchors ≥ ${anchors}, p95 ${times[Math.floor(times.length * 0.95)].toFixed(1)} ms, max ${times.at(-1).toFixed(1)} ms`;
   });
 }
-test('acts: four acts at 0 / 25 / 55 / 82 %, FEVER always plays Act IV', () => {
-  assert.deepEqual(ACT_AT, [0, 0.25, 0.55, 0.82]);
-  for (const [p, act] of [[0, 0], [0.249, 0], [0.25, 1], [0.549, 1], [0.55, 2], [0.819, 2], [0.82, 3], [1, 3]]) assert.equal(actAt(p), act, `progress ${p}`);
-  for (let p = 0; p <= 1; p += 0.1) assert.equal(actAt(p, true), 3);
+test('fallback sequence proves two anchors and a way forward at every starting cell', () => {
+  let n = 0, worst = 0;
+  for (const track of TRACKS) for (let first = 0; first < track.cols * track.rows; first++) {
+    const board = E.generate(track, first, E.makeRng(14));
+    const look = E.opening(track.cols, track.rows, track.mines, board.number, first);
+    assert.ok(board.solved && !look.faults && look.anchors >= 2 && look.leads);
+    worst = Math.max(worst, board.attempts); n++;
+  }
+  assert.ok(worst <= RULES.maxAttempts - 1024);
+  const forced = E.generate(TRACKS[1], 78, () => 0);
+  assert.ok(forced.solved && !forced.faults && forced.attempts > 1024);
+  return `${n} positions, at most ${worst} deals`;
 });
-test('acts: the world wakes up steadily and never goes back during a run', () => {
-  for (const track of TRACKS) {
-    const w = new World(); w.setTrack(track); let act = 0, wake = 0;
-    for (let p = 0; p <= 1.0001; p += 0.005) { w.setProgress(Math.min(1, p), false); assert.ok(w.act >= act && w.wakeTo >= wake && w.wakeTo <= 1, `${track.id} ${p}`); act = w.act; wake = w.wakeTo; }
-    assert.equal(act, 3); assert.ok(wakeAt(0) < 0.05 && wakeAt(0.82) > 0.99);
-    for (const lang of ['zh', 'en']) { assert.equal(STRINGS[lang].acts[track.id].length, 4); assert.equal(new Set(STRINGS[lang].acts[track.id]).size, 4); }
+
+test('a centre tap on 9×9 keeps varied, proven layouts even after long searches', () => {
+  const frequencies = new Map();
+  let longest = 0, assisted = 0;
+  for (let k = 0; k < 2000; k++) {
+    const board = E.generate(TRACKS[0], 40, E.makeRng(k * 1279 + 40));
+    const { anchors, leads, faults } = E.opening(9, 9, 10, board.number, 40);
+    assert.ok(anchors >= 2 && leads && !faults && board.solved && board.mine.reduce((a,b) => a+b) === 10);
+    const key = board.mine.join('');
+    frequencies.set(key, (frequencies.get(key) || 0) + 1);
+    longest = Math.max(longest, board.attempts);
+    if (board.attempts > 320) assisted++;
+  }
+  const most = Math.max(...frequencies.values());
+  assert.ok(assisted > 0 && longest <= 1024 && frequencies.size > 1900 && most <= 5);
+  return `${frequencies.size} unique in 2000, any one deal ≤ ${most}, ${assisted} guided searches, ≤ ${longest} draws`;
+});
+
+test('flags before the first sweep cannot split the opening', () => {
+  for (const tr of TRACKS) {
+    const ref = new Game(tr, 1), marked = new Game(tr, 1);
+    const centre = Math.floor(ref.size / 2);
+    ref.sweep(centre);
+    for (let i = 0; i < marked.size; i++) if (i !== centre) marked.lock(i);
+    marked.sweep(centre);
+    assert.deepEqual(marked.open, ref.open);
+    assert.equal(marked.locks, marked.size - ref.opened);
+    assert.ok(firstLook(marked).anchors >= 2);
   }
 });
-test('character: hold states stay, moves pass, unknown states are refused', () => {
-  const seen = []; class Probe extends CharacterStage { enter(s, before) { seen.push(`${before}>${s}`); } move(s, t, d) { seen.push(`${s}:${d.power ?? ''}`); } }
-  const c = new Probe();
-  c.trigger('COMBO_SMASH', 0, { power: 0.5 }); assert.equal(c.hold, 'IDLE_GROOVE'); assert.equal(c.last, 'COMBO_SMASH');
-  c.trigger('FEVER_DANCE', 1); c.trigger('FEVER_DANCE', 2); c.trigger('STRIKE_LEFT', 3); assert.equal(c.hold, 'FEVER_DANCE'); c.reset(4);
-  assert.deepEqual(seen, ['COMBO_SMASH:0.5', 'IDLE_GROOVE>FEVER_DANCE', 'STRIKE_LEFT:', 'FEVER_DANCE>IDLE_GROOVE']);
-  assert.throws(() => c.trigger('MOONWALK', 5), /unknown character state/);
-  return `${Object.keys(STATES).length} states`;
+
+test('acts count remaining safe cells only and do not move when a lock is placed', () => {
+  assert.deepEqual(ACT_AT, [.25, .50, .75]);
+  const g = fresh(); assert.equal(actFor(g), 0);
+  const first = g.sweep(40);
+  assert.equal(first.first, true); assert.equal(g.advance, 0); assert.equal(actFor(g), 1);
+  g.lock(g.mine.indexOf(1)); assert.equal(g.advance, 0); assert.equal(g.first, first.cells.length);
+  for (const [advance, act] of [[0, 1], [.249, 1], [.25, 2], [.499, 2], [.5, 3], [.749, 3], [.75, 4], [1, 4]]) {
+    assert.equal(actFor({ first: 22, advance }), act);
+  }
+  for (let i = 0; i < g.size && g.live; i++) if (!g.open[i] && !g.mine[i]) {
+    assert.equal(g.sweep(i).first, false);
+    assert.equal(g.advance, (g.opened - first.cells.length) / (g.size - g.track.mines - first.cells.length));
+  }
+  assert.equal(g.advance, 1);
 });
-// ---- performer: the drawing code gets a canvas that does nothing, all motion is the real thing ----
-const blank = new Proxy(() => blank, { get: (_, k) => (k === Symbol.toPrimitive ? () => 0 : blank), set: () => true });
-const performer = (reduced = false, clips = true) => {
-  globalThis.document ??= { createElement: () => ({ width: 0, height: 0, getContext: () => blank }) };
-  const names = ['idle', 'strike_l', 'strike_r', 'flag_wink', 'fever', 'miss', 'victory', 'pet'];
-  const c = new SlimeCharacter(Object.fromEntries(names.map((n) => [n, { width: 1024, height: 1024 }])));
-  if (clips) for (const [name, clip] of Object.entries(CLIPS)) c.adopt(name, { width: clip.cols * 512, height: Math.ceil(clip.frames / clip.cols) * 512 });
-  c.reduced = reduced; c.setTrack(TRACKS[0]); c.layout({ x: 0, y: 80, w: 560, h: 640, floor: 690 });
-  let t = 1000;
-  /** Runs `ms` at 60 fps and 120 BPM, calling `each` after every frame. */
-  const run = (ms, each = () => {}, act = 0) => { for (const end = t + ms; t < end; t += 1000 / 60) { c.tick({ t, dt: 1 / 60, beat: t / 500, phase: (t / 500) % 1, act }); each(c, t); } return c; };
-  return { c, run, now: () => t };
-};
-test('spring: settles on its target, overshoots when soft, survives a frozen tab', () => {
-  const soft = new Spring(14, 0.3), hard = new Spring(14, 1); let top = 0, peak = 0;
-  for (let i = 0; i < 240; i++) { top = Math.max(top, soft.step(1, 1 / 60)); peak = Math.max(peak, hard.step(1, 1 / 60)); }
-  assert.ok(top > 1.1 && peak < 1.02 && Math.abs(soft.x - 1) < 0.01); soft.kick(50); soft.step(0, 9); assert.ok(Number.isFinite(soft.x) && Math.abs(soft.x) < 10);
-  return `overshoot ${Math.round(top * 100 - 100)}%`;
+
+test('a multi-act jump lands one at a time on bar lines after two or three bars', () => {
+  const c = new Conductor(), plans = [], lands = [];
+  const g = { first: 18, state: 'playing', advance: 0 };
+  for (let tick = 0; tick <= 40 * 60; tick++) {
+    const beat = tick / 60;
+    if (beat > .5) g.advance = .96;
+    const e = c.update(g, beat);
+    if (e?.plan) { assert.ok(e.plan.beat - beat >= .5); plans.push(e.plan.beat); }
+    if (e?.land) { assert.equal(beat, e.beat); lands.push([e.land, beat]); }
+  }
+  assert.deepEqual(plans, [8, 16, 28]);
+  assert.deepEqual(lands, [[1, 0], [2, 8], [3, 16], [4, 28]]);
+  c.reset(); c.update(g, 0); c.update(g, 7.8);
+  assert.equal(c.plan.beat, 12, 'never schedule a fader inside the audio lookahead');
+  g.state = 'lost'; assert.equal(c.update(g, 12), null); assert.equal(c.plan, null);
 });
-test('performer: hands off, the idle clip loops in place: no hop, foot nailed down', () => {
-  const { run } = performer(), frames = [], poses = new Set(), xs = [], ys = [], body = []; let drift = 0; run(2500);
-  run(6000, (c) => { poses.add(c.pose); if (frames.at(-1) !== c.frame) frames.push(c.frame); const f = c.bend(0), h = c.bend(0.95); drift = Math.max(drift, Math.abs(f.x), Math.abs(f.y), Math.abs(c.up)); xs.push(h.x / c.size); ys.push(h.y / c.size); body.push(c.bend(0.5).x / c.size); }, 1);
-  const span = (l) => Math.max(...l) - Math.min(...l);
-  assert.deepEqual([...poses], ['idle']); assert.equal(drift, 0);
-  assert.equal(new Set(frames).size, CLIPS.idle.frames); assert.ok(frames.every((f, i) => !i || f === (frames[i - 1] + 1) % CLIPS.idle.frames), 'every frame, in order'); assert.ok(span(body) < 0.003 && span(xs) < 0.018 && span(ys) < 0.018, [span(body), span(xs), span(ys)].join());
-  return `${frames.length} frames in 6 s, ears drift ${(span(xs) * 100).toFixed(1)}% of her height`;
+
+test('one batch of shapes grows continuously, settles in six beats and delays its outer ring', () => {
+  for (const track of TRACKS) {
+    const w = new World(); w.setTrack(track);
+    w.resize({ w: 1280, h: 800, board: { x: 340, y: 100, s: 600 }, top: 64, floor: 800 });
+    const points = w.p, spb = 60 / track.bpm;
+    let beat = 0;
+    for (let act = 1; act <= 4; act++) {
+      w.setAct(act, beat);
+      assert.equal(w.s[act], 0);
+      const start = points.slice(14, 21);
+      for (let f = 1; f <= 240; f++) {
+        const prev = w.s[act]; beat += 1 / 30;
+        w.step(spb / 30, { beat, spb, energy: new Float32Array(5) });
+        assert.ok(w.s[act] >= prev && w.s[act] - prev < .02);
+        if (f === 30) { assert.deepEqual(points.slice(14, 21), start); assert.ok(w.s[act] > .1); }
+        if (f === 180) assert.ok(w.s[act] > .97);
+      }
+      assert.equal(points, w.p); assert.ok(w.p.every(Number.isFinite));
+    }
+    for (const lang of ['zh', 'en']) assert.equal(new Set(STRINGS[lang].acts[track.id]).size, 4);
+  }
 });
-test('performer: strikes play all their frames in 800–880 ms, a big combo leaps, a scan winds up first', () => {
-  const { c, run, now } = performer(); let frames;
-  const poses = (state, data) => { const seen = []; frames = new Set(); c.trigger(state, now(), data); run(2600, () => { if (c.pose === seen[0]?.[0] || !seen.length) frames.add(c.frame); if (seen.at(-1)?.[0] !== c.pose) seen.push([c.pose, 0]); seen.at(-1)[1] += 1000 / 60; }); return seen.filter(([p]) => !p.startsWith('idle')); };
-  for (const [state, pose] of [['STRIKE_LEFT', 'strike_l'], ['STRIKE_RIGHT', 'strike_r']]) { const s = poses(state); assert.equal(s.length, 1); assert.equal(s[0][0], pose); assert.ok(s[0][1] >= 800 && s[0][1] <= 880, `${s}`); assert.equal(frames.size, CLIPS[pose].frames); }
-  assert.deepEqual(poses('FLAG_WINK', { to: { x: 900, y: 200 } }).map((s) => s[0]), ['flag_wink']);
-  assert.deepEqual(poses('COMBO_SMASH', { power: 0.8, side: 1, to: { x: 900, y: 200 } }).map((s) => s[0]), ['strike_r', 'fever']);
-  assert.deepEqual(poses('COMBO_SMASH', { power: 0.1, side: 0, to: { x: 900, y: 200 } }).map((s) => s[0]), ['strike_l']);
-  assert.deepEqual(poses('FEVER_SCAN_ULT', { area: { x: 600, y: 80, w: 600, h: 600 } }).map((s) => s[0]), ['strike_l', 'fever']);
+
+test('ECHO CUT conserves area and edge length for every 4×4 mask including holes and corner contacts', () => {
+  for (let mask = 0; mask < 65536; mask++) {
+    const open = Uint8Array.from({ length: 16 }, (_, k) => mask >> k & 1);
+    const loops = outline(4, 4, open);
+    let area = 0, perimeter = 0, length = 0;
+    for (let i = 0; i < 16; i++) if (open[i]) {
+      area++; perimeter += 4 - 2 * ((i % 4 ? open[i-1] : 0) + (open[i-4] || 0));
+    }
+    for (const { points } of loops) {
+      assert.ok(points.length >= 4);
+      for (let k = 0; k < points.length; k++) {
+        const a = points[k], b = points[(k + 1) % points.length];
+        assert.ok(a.x === b.x || a.y === b.y);
+        length += Math.abs(a.x-b.x) + Math.abs(a.y-b.y);
+      }
+    }
+    assert.equal(loops.reduce((s, l) => s + l.area, 0), area);
+    assert.equal(length, perimeter);
+  }
+  assert.equal(outline(2, 2, [1,0,0,1]).length, 2);
+  assert.deepEqual(outline(3, 3, [1,1,1,1,0,1,1,1,1]).map(l => l.area), [9, -1]);
 });
-test('performer: rapid taps restart the strike from its first frame, left and right in turn', () => {
-  const { c, run, now } = performer();
-  for (let k = 0; k < 8; k++) { c.trigger(k % 2 ? 'STRIKE_RIGHT' : 'STRIKE_LEFT', now()); run(20); assert.equal(c.pose, k % 2 ? 'strike_r' : 'strike_l'); assert.equal(c.frame, 0); run(180); assert.ok(c.frame >= 2); }
-  run(900); assert.equal(c.pose, 'idle');
+test('contours cache immutable snapshots without reading a single hidden cell value', () => {
+  globalThis.Path2D = class { moveTo() {} lineTo() {} closePath() {} };
+  const c = new Contour(), g = { track: TRACKS[0], open: new Uint8Array(81), opened: 0,
+    get mine() { throw Error('leaked mines'); }, get number() { throw Error('leaked numbers'); } };
+  assert.equal(c.of(g), null);
+  g.open[0] = g.open[80] = 1; g.opened = 2;
+  const a = c.of(g); assert.equal(a, c.of(g)); assert.equal(a.area, 2); assert.equal(a.w, 9);
+  g.open[1] = 1; g.opened++; assert.notEqual(c.of(g), a); assert.equal(a.area, 2);
+  delete globalThis.Path2D;
 });
-test('performer: a paused game slows the clip, the track sets its pace, stills cover a missing sheet', () => {
-  const steps = (set, clips) => { const { c, run } = performer(false, clips); set(c); let n = 0, last = c.frame; run(6000, () => { if (c.frame !== last) { n++; last = c.frame; } }); return n; };
-  const usual = steps(() => {}), slow = steps((c) => { c.paused = true; }), fast = steps((c) => c.setTrack(TRACKS[2])), first = steps((c) => c.setTrack(TRACKS[0]));
-  assert.ok(Math.abs(usual - 6 * 12 * TRACKS[0].bpm / 128) <= 2, usual); assert.ok(slow > 5 && slow < usual * 0.4, slow); assert.equal(Math.sign(fast - first), Math.sign(TRACKS[2].bpm - TRACKS[0].bpm));
-  assert.equal(steps(() => {}, false), 0);
-  return `${usual} frames in 6 s, ${slow} while paused`;
+test('24×40 field shares a delayed push, flag pull, and at most four waves', () => {
+  assert.deepEqual([COLS, ROWS, MOST], [24, 40, 4]);
+  const f = new WaveField(); f.resize(460, 780);
+  f.push(20, 20, 6, 0); f.step(40); assert.equal(f.sample(120, 20)[0], 0);
+  f.step(179); assert.ok(f.sample(120, 20)[0] > 5); assert.equal(f.sample(120, 20)[1], 0);
+  f.clear(); f.push(20, 20, -6, 0); f.step(179); assert.ok(f.sample(120, 20)[0] < -5);
+  for (let k = 0; k < 5; k++) f.push(k, k, 6, 4);
+  assert.equal(f.waves.length, 4); f.step(1500); assert.equal(f.live, false); assert.deepEqual(f.sample(120, 20), [0, 0]);
 });
-test('performer: the FEVER clip loops until FEVER ends; miss and victory hold', () => {
-  const { c, run, now } = performer(), during = (state) => { c.trigger(state, now()); const seen = []; run(2600, () => { if (seen.at(-1) !== c.pose) seen.push(c.pose); }, 3); return seen.join(); };
-  assert.equal(during('FEVER_DANCE'), 'fever'); assert.equal(during('IDLE_GROOVE').split(',').at(-1), 'idle'); assert.equal(during('MISS_RECOIL'), 'miss'); assert.equal(during('VICTORY_ENCORE'), 'victory');
+test('breath waits 1.2 seconds, eases down and returns on one beat even after repeats', () => {
+  const b = new Breath(); b.move(3.2); b.step(5.59, .5, .01); assert.equal(b.hush, 0);
+  b.step(5.61, .5, .02); assert.ok(b.hush > 0 && b.hush < .1);
+  b.step(8.7, .5, 1.55); assert.ok(b.hush > .9); assert.equal(b.move(8.7), 9); assert.equal(b.move(8.98), 9);
+  b.step(8.99,.5,.12); assert.ok(b.hush > .9);
+  b.step(9.5,.5,.25); assert.ok(b.hush < .05 && !b.resting);
 });
-test('performer: head follows the pointer, ears trail the body, and it lets go again', () => {
-  const at = (x, reduced) => { const { c, run } = performer(reduced); const now = performance.now; performance.now = () => 1000; c.look(x, 300); performance.now = now; run(900); return c; };
-  const right = at(1200), left = at(-600), calm = at(1200, true);
-  assert.ok(right.eyeX.x > 0.6 && left.eyeX.x < -0.6 && right.bend(0.8).x > left.bend(0.8).x + 10); assert.ok(calm.eyeX.x < right.eyeX.x * 0.5);
-  const { c, run } = performer(false, false), body = [], ears = []; c.want = () => 'idle'; run(500); c.want = () => 'strike_l'; run(500, () => { body.push(c.body.x); ears.push(c.ears.x); });
-  const half = (list) => list.findIndex((v) => v > (list[0] + list.at(-1)) / 2) * 1000 / 60, late = half(ears) - half(body); assert.ok(late >= 45 && late <= 120, late);
-  return `ears ${Math.round(late)} ms late`;
+test('all eight number inks meet 7:1 over #0D0726, red is #FF6E88', () => {
+  const lum = hex => hex.slice(1).match(/../g).map(v => parseInt(v,16)/255)
+    .map(v => v < .04045 ? v/12.92 : ((v + .055)/1.055)**2.4)
+    .reduce((p, v, k) => p + v * [.2126,.7152,.0722][k], .05);
+  assert.equal(NUMBER_COLORS[3], '#FF6E88');
+  const ratios = NUMBER_COLORS.slice(1).map(c => lum(c)/lum('#0D0726'));
+  assert.ok(ratios.every(r => r >= 7)); return ratios.map(x => x.toFixed(2)).join(', ');
 });
-test('performer: nothing covers the face, and the orbiting pet passes in front at the feet', () => {
-  const { c, run, now } = performer(); c.trigger('FEVER_DANCE', now()); c.splash(now(), 30, 1); assert.ok(c.goo.filter((p) => p.life === 1300).every((p) => p.back)); run(900);
-  let top = Infinity; run(4000, () => { c.acted = now(); if (!c.pet.behind) top = Math.min(top, c.pet.y); }); assert.ok(c.box.floor - top < c.size * 0.3, (c.box.floor - top) / c.size);
-});
-test('pet: figure eight on its own, sprints on a combo, orbits in FEVER, shakes on a miss', () => {
-  const walk = (state, ms = 9000, act = 1, reduced = false, busy = false) => { const { c, run, now } = performer(reduced), xs = [], ys = [], rot = []; if (state) c.trigger(state, now(), { power: 0.8, to: { x: 1100, y: 200 } }); let behind = 0; run(ms, () => { xs.push(c.pet.x); ys.push(c.pet.y); rot.push(c.pet.rot); behind += c.pet.behind; if (busy) c.acted = now(); }, act); const span = (l) => Math.max(...l) - Math.min(...l), flips = (l) => l.slice(2).filter((v, i) => (v - l[i + 1]) * (l[i + 1] - l[i]) < 0).length; return { w: span(xs), h: span(ys), fx: flips(xs), fy: flips(ys), behind, tilt: Math.min(...rot.slice(30)) }; };
-  const idle = walk(), calm = walk(null, 9000, 1, true), combo = walk('COMBO_SMASH', 900), fever = walk('FEVER_DANCE', 3000, 1, false, true), miss = walk('MISS_RECOIL', 1200);
-  assert.ok(idle.fy > idle.fx && idle.w > 40 && idle.h > 40 && !idle.behind, JSON.stringify(idle)); assert.ok(calm.w < idle.w + 1 && calm.fx <= idle.fx);
-  assert.ok(combo.w > 200, JSON.stringify(combo)); assert.ok(fever.w > 250 && fever.behind > 40, JSON.stringify(fever)); assert.ok(miss.tilt < -0.4 && miss.fx > 10, JSON.stringify(miss));
-  return `eight ${Math.round(idle.w)}×${Math.round(idle.h)}, sprint ${Math.round(combo.w)}, orbit ${Math.round(fever.w)} px`;
-});
+
 test('fonts: every "NBS …" family the code draws with is declared in styles.css', () => {
   const root = new URL('..', import.meta.url);
   const declared = new Set([...readFileSync(new URL('styles.css', root), 'utf8').matchAll(/@font-face\s*{[^}]*font-family:\s*"([^"]+)"/g)].map((m) => m[1]));
   const used = readdirSync(new URL('src/', root)).filter((f) => f.endsWith('.js')).flatMap((f) => [...readFileSync(new URL(`src/${f}`, root), 'utf8').matchAll(/"(NBS [^"]+)"/g)].map((m) => [f, m[1]]));
-  assert.ok(used.length >= 4); for (const [f, name] of used) assert.ok(declared.has(name), `${f}: ${name}`);
+  assert.ok(used.length >= 3); for (const [f, name] of used) assert.ok(declared.has(name), `${f}: ${name}`);
   return [...declared].join(', ');
 });
 

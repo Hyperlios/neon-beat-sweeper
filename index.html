@@ -3,11 +3,12 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#12062B">
+<meta name="theme-color" content="#120826">
 <meta name="description" content="NEON BEAT SWEEPER: no-guess minesweeper that builds a dance track as you clear the board.">
 <title>NEON BEAT SWEEPER｜霓虹节拍扫雷</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2314072f'/%3E%3Cpath d='M16 3l3.6 8.4 9.1.8-6.9 6 2.1 8.9L16 22.4l-7.9 4.7 2.1-8.9-6.9-6 9.1-.8z' fill='%23ff3e9d'/%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23120826'/%3E%3Cpath d='M16 3l3.6 8.4 9.1.8-6.9 6 2.1 8.9L16 22.4l-7.9 4.7 2.1-8.9-6.9-6 9.1-.8z' fill='%23FF2A9D'/%3E%3C/svg%3E">
 <link rel="preload" href="fonts/nbs-kanit-900i.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/nbs-kanit-600.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -36,53 +37,54 @@
         <span class="best"><span data-t="best"></span> <b id="best">0</b></span>
       </div>
       <div class="combo" id="combo" aria-hidden="true"><span>COMBO</span><b id="comboValue">×0</b></div>
-      <div class="slot" id="slot"></div>
       <div class="broken" id="broken" hidden>
-        <p class="broken-title">BEAT BROKEN</p>
+        <p class="broken-title">BEAT<br>BROKEN</p>
         <button class="btn btn-hot" id="brokenRetry" type="button"></button>
       </div>
-      <div class="fever" id="fever">
-        <div class="fever-bar" role="progressbar" aria-label="FEVER" aria-valuemin="0" aria-valuemax="100"><i id="meter"></i><span id="feverText">FEVER</span></div>
-        <button class="btn scan" id="scan" type="button" disabled><span>FEVER SCAN</span><kbd data-key="scan"></kbd></button>
-      </div>
     </section>
-    <section class="play">
-      <div class="hud" id="hud">
+    <section class="hud" id="hud">
         <div class="stat" id="mineStat"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 1l2.6 5.7 6-1.3-1.3 6L23 12l-5.7 2.6 1.3 6-6-1.3L12 23l-2.6-3.7-6 1.3 1.3-6L1 12l3.7-2.6-1.3-6 6 1.3z"/></svg><span class="label" data-t="mines"></span><output id="mines">10</output></div>
+      <div class="arrangement" id="arrangement">
+        <div class="act"><b id="actNo"></b><span id="actName"></span></div>
         <div class="layers" id="layers" role="img"></div>
-        <div class="stat stat-time" id="timeStat"><span class="label" data-t="time"></span><output id="time">0:00</output></div>
+      </div>
+        <div class="stat stat-time" id="timeStat"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 1h5v3h-5zM12.5 5a9.3 9.3 0 1 0 0 18.6 9.3 9.3 0 1 0 0-18.6Zm0 2.6a6.7 6.7 0 1 1 0 13.4 6.7 6.7 0 1 1 0-13.4Z" fill-rule="evenodd"/><path d="M11.4 9h2.2v4.7l3 1.9-1.2 1.9-4-2.6Z"/></svg><span class="label" data-t="time"></span><output id="time">0:00</output></div>
         <button class="zoom" id="zoom" type="button" aria-pressed="false" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 2a8 8 0 1 0 4.9 14.3l5 5 2.4-2.4-5-5A8 8 0 0 0 10 2zm0 3a5 5 0 1 1 0 10 5 5 0 0 1 0-10z"/></svg><b id="zoomText">1×</b></button>
-      </div>
-      <div class="board-area" id="area">
-        <canvas id="board" tabindex="0" role="application" aria-describedby="cellStatus"></canvas>
-        <p class="hint" id="hint" data-t="start"></p>
-      </div>
+    </section>
+    <div class="board-area" id="area">
+      <canvas id="board" tabindex="0" role="application" aria-describedby="cellStatus"></canvas>
+      <span id="fever" class="sr" role="progressbar" aria-label="FEVER" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"></span>
+    </div>
+    <p class="hint" id="hint" data-t="start"></p>
       <div class="controls">
         <div class="modes" id="modes" role="group">
           <button type="button" data-mode="sweep" aria-pressed="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 3l16 8-7 2-3 7z"/></svg><span data-t="sweep"></span></button>
           <button type="button" data-mode="lock" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2l3 6.6 7.2.7-5.4 4.8 1.6 7L12 17.4 5.6 21l1.6-7L1.8 9.3 9 8.6z"/></svg><span data-t="lock"></span></button>
         </div>
+        <button class="btn scan" id="scan" type="button" disabled><span>FEVER SCAN</span><kbd data-key="scan"></kbd></button>
+        <button class="btn btn-hot scan" id="showCover" type="button" data-t="showCover" hidden></button>
         <button class="btn retry" id="retry" type="button"><span data-t="retry"></span><kbd data-key="retry"></kbd></button>
       </div>
-    </section>
   </main>
 </div>
 <canvas id="fx" aria-hidden="true"></canvas>
 <div class="wipe" aria-hidden="true"><i id="wipe"></i></div>
 <div class="result" id="result" role="dialog" aria-modal="true" aria-labelledby="resultTitle" hidden>
-  <div class="card">
-    <div class="card-rank"><b id="rank">S+</b><span id="resultTitle">FULL CLEAR</span></div>
-    <div class="card-body">
-      <p class="card-track" id="resultTrack"></p>
-      <p class="card-total"><span data-t="total"></span><b id="total">0</b><em id="newBest" data-t="newBest" hidden></em></p>
-      <dl id="resultStats"></dl>
-      <p class="pure" id="pure" hidden><b id="pureText">PURE</b><span data-t="pure"></span></p>
-      <div class="card-buttons">
-        <button class="btn btn-hot" id="next" type="button" data-t="next"></button>
-        <button class="btn" id="again" type="button" data-t="again"></button>
-        <button class="btn btn-plain" id="review" type="button" data-t="review"></button>
-      </div>
-    </div>
+  <div class="album">
+    <div class="record" aria-hidden="true"></div>
+    <canvas id="cover" width="1500" height="1500" role="img" aria-describedby="resultTitle resultStats"></canvas>
+  </div>
+  <div class="sr">
+    <h2 id="resultTitle" data-t="cleared"></h2>
+    <span id="rank"></span><span id="total"></span>
+    <span id="pure" data-t="pure"></span>
+    <dl id="resultStats"></dl>
+  </div>
+  <div class="card-buttons">
+    <button class="btn btn-hot" id="next" type="button" data-t="next"></button>
+    <button class="btn" id="again" type="button" data-t="again"></button>
+    <button class="btn" id="download" type="button" data-t="saveCover"></button>
+    <button class="btn btn-plain" id="review" type="button" data-t="review"></button>
   </div>
 </div>
 <dialog class="rules" id="rules" aria-labelledby="rulesTitle">

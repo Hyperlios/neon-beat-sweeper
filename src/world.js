@@ -1,590 +1,546 @@
-// The world behind the stage. Each track has its own place that grows through four acts as the board clears:
-// I quiet, II waking, III rushing, IV dawn. Everything is flat 2D shapes; the only moving bitmap is the
-// sheet of lit windows, which is repainted only when another window switches on.
-import { rgba, star } from './board.js';
-import { TAU, INK, clamp, lerp, frac, smooth, outCubic, outBack, mix, surface, hash } from './gfx.js';
+// The background: one batch of flat shapes that grows from dots to lines to faces to a rush, plus one main shape per track.
+// Nothing is swapped between acts. Each act only moves the targets; critically damped springs carry the same shapes there.
+import { TAU, INK, clamp, lerp, frac, smooth, mix, hash } from './gfx.js';
 
-export const ACT_AT = [0, 0.25, 0.55, 0.82];
-/** Act 0..3 for the share of safe tiles opened. FEVER always plays the finale. */
-export const actAt = (progress, fever = false) => (fever ? 3 : ACT_AT.findLastIndex((at) => progress >= at - 1e-9));
-/** How much of the scenery is awake: a glimmer in act I, everything by the start of act IV. */
-export const wakeAt = (progress) => (progress < 0.25 ? progress * 0.32 : Math.min(1, 0.08 + ((progress - 0.25) / 0.57) * 0.92));
+export const DEEP = '#120826';
+const PINK = '#FF2A9D', CYAN = '#00F0FF', LEMON = '#FFEE00', ORANGE = '#FF7A3D', VIOLET = '#7B3DFF', PLUM = '#3A1466', GOLD = '#FFD13B';
+export const DUO = { candy: PINK, cyber: CYAN, starlight: GOLD };
+const SETTLE = 6;            // beats until a new act has settled
+const X = 0, Y = 1, LEN = 2, WID = 3, ROT = 4, ALPHA = 5, BEND = 6, PARTS = 7;
+const TILT = -0.62;          // STARLIGHT runs from lower left to upper right at this angle
 
-// Per act: sky from zenith to horizon, ground from horizon to the front, far and near silhouettes.
-const LOOKS = {
-  candy: {
-    sky: [['#140A38', '#2B1560', '#5A2A86'], ['#3A0F66', '#C02685', '#FFC95C'], ['#1C0A66', '#7C1FD6', '#FF4FA6'], ['#E85AA8', '#FF9EBB', '#FFEBA6']],
-    ground: [['#1D0D45', '#0F0628'], ['#6A1766', '#1C0838'], ['#3C0E7A', '#12052E'], ['#C2407F', '#4A1458']],
-    far: ['#2A1660', '#7A1E7C', '#4A16A0', '#E0669F'], near: ['#160A3A', '#3A0F55', '#210A5C', '#8E2E78'],
-  },
-  cyber: {
-    sky: [['#020817', '#06203F', '#0B3F63'], ['#071045', '#0C4C92', '#16B4C6'], ['#10063C', '#3B1BAE', '#0FB6EE'], ['#06407A', '#06B4D4', '#B4FFEA']],
-    ground: [['#062A47', '#020A18'], ['#0A4C72', '#050D2C'], ['#1C1478', '#070526'], ['#0A7FA6', '#052048']],
-    far: ['#082B4C', '#0B4A80', '#2A1C92', '#0A86B0'], near: ['#04172E', '#072A56', '#140C54', '#064E78'],
-  },
-  starlight: {
-    sky: [['#070518', '#170D3A', '#3B1C5C'], ['#100936', '#471B80', '#C24686'], ['#26073A', '#A81D50', '#FF9340'], ['#D8395A', '#FF9A36', '#FFF0B0']],
-    ground: [['#1C0F3C', '#080418'], ['#4A1A5C', '#12082C'], ['#6A1238', '#1C0628'], ['#B8443A', '#4A1030']],
-    far: ['#221248', '#5A2272', '#7A1746', '#E0693C'], near: ['#100828', '#2A1048', '#3A0A34', '#8C2A40'],
-  },
-};
-
-// Node lists in a unit box plus the order in which the lines join them.
-const FIGURES = [
-  { at: [0.1, 0.24], n: [[0, 0.9], [0.2, 0.1], [0.8, 0], [0.7, 0.75], [0.45, 0.95]], e: [[0, 1], [1, 2], [2, 3], [3, 4], [4, 0]] }, // note
-  { at: [0.36, 0.17], n: [[0, 0.2], [0.25, 0.6], [0.5, 0], [0.75, 0.6], [1, 0.2], [0.85, 1], [0.15, 1]], e: [[0, 1], [1, 2], [2, 3], [3, 4], [4, 5], [5, 6], [6, 0]] }, // crown
-  { at: [0.05, 0.6], n: [[0.6, 0], [0.15, 0.55], [0.55, 0.5], [0.3, 1], [0.9, 0.38]], e: [[0, 1], [1, 2], [2, 3], [3, 4], [4, 0]] }, // bolt
-  { at: [0.4, 0.56], n: [[0, 0.5], [0.3, 0.15], [0.7, 0.3], [1, 0], [0.95, 0.9], [0.65, 0.65], [0.25, 0.85]], e: [[0, 1], [1, 2], [2, 3], [3, 4], [4, 5], [5, 6], [6, 0]] }, // fish
-  { at: [0.62, 0.2], n: [[0, 0.4], [0.4, 0.3], [0.6, 0], [0.75, 0.35], [1, 0.5], [0.5, 1]], e: [[0, 1], [1, 2], [2, 3], [3, 4], [4, 5], [5, 0]] }, // star
-  { at: [0.84, 0.44], n: [[0, 0], [0.45, 0.2], [0.8, 0.05], [1, 0.6], [0.4, 0.9]], e: [[0, 1], [1, 2], [2, 3], [3, 4]] }, // kite
-];
-const LINKS = FIGURES.reduce((n, f) => n + f.e.length, 0);
-const JELLIES = 14;
-
-const lerpLook = (list, at) => {
-  const i = Math.min(2, Math.floor(at)), k = at - i;
-  return Array.isArray(list[0]) ? list[0].map((_, n) => mix(list[i][n], list[i + 1][n], k)) : mix(list[i], list[i + 1], k);
-};
+/** Exact critically damped step for x with velocity v: never overshoots by itself and does not depend on the frame rate. */
+function ease(xs, vs, k, target, w, dt, e) {
+  const y = xs[k] - target, t = (vs[k] + w * y) * dt;
+  xs[k] = target + (y + t) * e; vs[k] = (vs[k] - w * t) * e;
+}
 
 export class World {
   constructor() {
-    this.reduced = false;
-    this.act = 0; this.at = 0; // target act and the eased position between acts
-    this.wake = 0; this.wakeTo = 0; this.bonus = 0;
-    this.glow = 0; this.hurt = 0; this.broken = false;
-    this.run = 0; this.speed = 0;
-    this.waves = []; this.pops = []; this.born = [];
-    this.lit = 0; this.fresh = [];
+    this.track = null; this.act = 0; this.quality = 0; this.duo = false; this.flip = false; this.scroll = 0; this.spin = 0;
+    this.s = new Float64Array(6); this.sv = new Float64Array(6); // s[1..4]: how far each act has grown, s[5]: how strongly shapes stream
+    this.energy = new Float32Array(5); this.advance = 0; this.beat = 0; this.motion = 0; this.since = 0; this.chains = 0;
+    this.count = 0;
   }
 
-  setTrack(track) { this.track = track; this.colors = track.colors; this.look = LOOKS[track.id]; if (this.v) this.build(); }
+  setTrack(track) { this.track = track; this.reset(); }
 
-  /** view: { w, h, top, horizon, cx, cy, size, dpr } in CSS pixels; `size` is the height of the character slot. */
-  layout(view) {
-    this.v = { ...view, u: Math.max(60, view.horizon - view.top), ground: view.h - view.horizon };
-    if (this.track) this.build();
+  /** geometry: { w, h, board: { x, y, s }, narrow, top, floor } in CSS px. */
+  resize(g) {
+    this.g = g;
+    g.cx = g.board.x + g.board.s / 2; g.cy = g.board.y + g.board.s / 2;
+    g.up = Math.max(40, g.board.y - g.top);
+    g.unit = g.narrow ? g.board.s * 0.98 : Math.max(g.board.s, Math.min(g.w, g.h * 1.6) * 0.42);
+    const n = g.narrow ? 56 : 96;
+    if (n !== this.count) {
+      this.count = n; this.p = new Float32Array(n * PARTS); this.v = new Float32Array(n * PARTS); this.aim = new Float32Array(n * PARTS * 5);
+    }
+    this.dots = null;
+    if (this.track) { this.plot(); this.settle(); }
   }
 
   reset() {
-    this.act = this.at = this.wake = this.wakeTo = this.bonus = this.glow = this.hurt = 0;
-    this.broken = false;
-    this.waves.length = this.pops.length = this.born.length = 0;
-    this.clearWindows();
+    this.act = 0; this.s.fill(0); this.sv.fill(0); this.chains = 0; this.since = this.beat = this.motion = this.spin = this.scroll = 0; this.duo = this.flip = false; this.advance = this.outro = 0;
+    if (this.g && this.track) { this.plot(); this.settle(); }
   }
 
-  /** climax: show the finale now, whatever the progress. What has woken stays with the progress. */
-  setProgress(progress, climax) {
-    this.act = actAt(progress, climax);
-    this.wakeTo = Math.min(1, wakeAt(progress) + this.bonus);
+  /** Put every shape straight on its target: after a resize, a new game or in a test. */
+  settle() {
+    this.p.set(this.aim.subarray(this.act * this.count * PARTS, (this.act + 1) * this.count * PARTS)); this.v.fill(0);
+    for (let k = 1; k <= 4; k++) { this.s[k] = this.act >= k ? 1 : 0; this.sv[k] = 0; }
+    this.s[5] = this.act === 4 ? 1 : 0; this.sv[5] = 0;
   }
 
-  /** Every move answers in the world. kind: open | chain | lock | scan | miss | win, from tile (x, y). */
-  react(kind, t, { x, y, power = 0 }) {
-    const [c1, c2, c3] = this.colors, { w, horizon, u } = this.v;
-    if (kind === 'miss') { this.broken = true; this.waves.push({ t, x, y, color: '#FF2E7E', power: 1 }); return; }
-    if (kind === 'lock') this.bonus = Math.min(0.12, this.bonus + 0.008);
-    const big = kind === 'chain' || kind === 'scan' || kind === 'win';
-    this.glow = Math.max(this.glow, big ? 1 : 0.55);
-    this.waves.push({ t, x, y, color: kind === 'lock' ? c2 : big ? '#FFFFFF' : c3, power: big ? 1 : 0.6 });
-    if (big) this.waves.push({ t: t + 130, x, y, color: c1, power: 0.8 });
-    if (this.waves.length > 8) this.waves.splice(0, this.waves.length - 8);
-    const count = this.reduced ? 1 : big ? 5 + Math.round(power * 5) : 2;
-    for (let i = 0; i < count; i++) {
-      const n = Math.random();
-      this.pops.push({ t: t + i * 55, x: w * (big ? (i + n) / count : this.v.cx / w + (n - 0.5) * 0.8 * Math.min(1, this.v.cx / w * 2)), rise: u * (0.2 + Math.random() * 0.45), r: Math.max(9, u * (0.028 + Math.random() * 0.03)) * (big ? 1.25 : 1), color: [c2, c3, c1, '#FFFFFF'][i % 4], spin: Math.random() - 0.5 });
-    }
-    if (this.pops.length > 40) this.pops.splice(0, this.pops.length - 40);
+  setAct(act, beat = this.beat) { if (act !== this.act) { this.act = act; this.since = beat; } }
+
+  /** Where each shape belongs in each act. */
+  plot() {
+    const put = (act, i, x, y, len, wid, rot, alpha, bend = 0) => { this.aim.set([x, y, len, wid, rot, alpha, bend], (act * this.count + i) * PARTS); };
+    for (let i = 0; i < this.count; i++) this[`plot_${this.track.id}`](put, i, this.g, this.count);
   }
 
-  // ---- scenery that is laid out once ----------------------------------------------------------
-  build() {
-    const { w, h, u, horizon, dpr } = this.v, [c1, c2, c3] = this.colors;
-    // Halftone corner printed over the sky.
-    const step = clamp(u * 0.034, 9, 18), dots = surface(w * dpr, h * dpr), g = dots.getContext('2d');
-    g.scale(dpr, dpr); g.fillStyle = '#FFFFFF'; g.beginPath();
-    for (let row = 0, y = 0; y < horizon * 0.8; y += step / 2, row++) for (let x = (row % 2) * step / 2; x < w; x += step) {
-      const r = step * 0.34 * clamp(1 - (x / w * 0.9 + y / horizon) * 1.05);
-      if (r > 0.6) { g.moveTo(x + r, y); g.arc(x, y, r, 0, TAU); }
-    }
-    g.fill(); this.dots = dots;
-    // Diagonal bands of dots that drift through the sky. The sheet repeats every `lap` pixels.
-    const lap = Math.ceil(clamp(w * 0.55, 260, 620) / step) * step, wave = surface((w + lap) * dpr, horizon * dpr), q = wave.getContext('2d');
-    q.scale(dpr, dpr); q.fillStyle = '#FFFFFF'; q.beginPath();
-    for (let row = 0, y = 0; y < horizon; y += step / 2, row++) for (let x = (row % 2) * step / 2; x < w + lap; x += step) {
-      const r = step * 0.36 * clamp(Math.sin((x + y * 0.62) / lap * TAU) * 1.3 - 0.3) * clamp((1 - y / horizon) * 2.4);
-      if (r > 0.5) { q.moveTo(x + r, y); q.arc(x, y, r, 0, TAU); }
-    }
-    q.fill(); this.drift = { sheet: wave, lap };
+  plot_candy(put, i, g, n) {
+    const ring = i % 3, j = (i / 3) | 0, per = Math.ceil(n / 3 / 2), side = j % 2, u = ((j >> 1) + 0.5 + ring * 0.25) / per - 0.5;
+    const th = (g.narrow ? -Math.PI / 2 : 0) + side * Math.PI + u * (g.narrow ? 2.3 : 1.95), U = g.unit;
+    const at = (r) => [g.cx + Math.cos(th) * r * U, g.cy + Math.sin(th) * r * U], tan = th + Math.PI / 2;
+    const r = [0.68, 0.84, 1.0][ring], arc = ((g.narrow ? 2.3 : 1.95) / per) * r * U;
+    put(0, i, ...at(r), 0, 5, tan, i % 4 ? 0 : 0.5);
+    put(1, i, ...at(r), 0, 7 + 3 * (i % 4 === 0), tan, i % 2 ? 0.45 : 0.95);
+    put(2, i, ...at(r), arc * 0.62, 6, tan, 0.95, (arc * 0.62) ** 2 / (4 * r * U));
+    put(3, i, ...at(r + 0.05), 26 + 10 * ring, 15, tan + 0.75, 1);
+    put(4, i, ...at(r + 0.05), 58 + 30 * hash(i), 6, tan + Math.PI / 2, 1);
+  }
 
-    // City blocks. Windows switch on floor by floor, in a different order for every building.
-    this.blocks = [[], []]; this.windows = [];
-    if (this.track.id === 'candy') {
-      for (const near of [0, 1]) {
-        const base = Math.max(near ? 34 : 26, u * (near ? 0.13 : 0.1));
-        for (let x = -base * 0.4, i = 0; x < w + base; i++) {
-          const s = hash(i + near * 61), bw = base * (0.7 + hash(i * 3 + near * 17) * 0.75);
-          const bh = u * (near ? 0.16 + s * 0.3 : 0.3 + s * 0.36), y = horizon - bh;
-          this.blocks[near].push({ x, y, w: bw, h: bh, roof: Math.floor(hash(i * 7 + near) * 5), sign: near && s > 0.45 ? [c1, c2, c3][i % 3] : null });
-          const px = Math.max(4, base * 0.11), gap = px * 0.75, cols = Math.floor((bw - gap) / (px + gap)), rows = Math.floor((bh - gap * 2) / (px * 1.25 + gap));
-          const inset = (bw - cols * (px + gap) + gap) / 2, start = hash(i * 11 + near * 5) * 0.55;
-          for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
-            const n = hash(i * 97 + r * 13 + c * 5 + near * 1009);
-            if (n < 0.18) continue; // some rooms stay dark
-            this.windows.push({ near, x: x + inset + c * (px + gap), y: horizon - gap - (r + 1) * (px * 1.25 + gap), w: px, h: px * 1.25, at: start + (r / rows) * 0.4 + n * 0.05, color: [c2, c2, '#FFF6D0', c3, c1][Math.floor(n * 50) % 5] });
-          }
-          x += bw + (near ? base * 0.12 : 1);
+  plot_cyber(put, i, g, n) {
+    // Shapes live beside the board on a wide screen, above and below it on a phone.
+    const a = hash(i + 3), b = hash(i * 7 + 11), side = i % 2, room = Math.max(60, g.board.x - 16);
+    const x = g.narrow ? a * g.w : side ? g.w - a * room : a * room, y = g.narrow ? (side ? g.top + b * g.up : g.board.y + g.board.s + b * Math.max(30, g.floor - g.board.y - g.board.s)) : b * g.h;
+    put(0, i, x, y, 4, 5, Math.PI / 2, i % 4 ? 0 : 0.45);
+    put(1, i, x, y, 9, 6, Math.PI / 2, i % 2 ? 0.4 : 0.9);
+    const rows = 4, row = i % rows, col = (i / rows) | 0, per = Math.ceil(n / rows), gap = (g.w + 40) / per;
+    const rowY = g.narrow ? [g.board.y - g.up * 0.72, g.board.y - g.up * 0.4, g.floor - 70, g.floor - 30][row] : g.h * [0.2, 0.4, 0.62, 0.82][row];
+    put(2, i, -20 + (col + 0.5) * gap, rowY, gap * 0.6, 6, 0, 0.95);
+    // Fibre bundles: strands gather in the wings.
+    const strand = (i >> 1) % 8, lift = ((i >> 4) + 0.5) / Math.ceil(n / 16);
+    const fx = g.narrow ? (side ? g.w - 10 - strand * 9 : 10 + strand * 9) : side ? g.w - room * 0.18 - strand * 13 : room * 0.18 + strand * 13;
+    put(3, i, fx, g.top + lift * (g.floor - g.top), ((g.floor - g.top) / Math.ceil(n / 16)) * 0.72, 5, Math.PI / 2, 1);
+    put(4, i, x, y, 90 + 80 * hash(i + 40), 5, Math.PI / 2, 0.95);
+  }
+
+  plot_starlight(put, i, g, n) {
+    const a = hash(i * 3 + 5), b = hash(i * 5 + 2), side = i % 2, room = Math.max(60, g.board.x - 14);
+    const x = g.narrow ? a * g.w : side ? g.w - a * room : a * room, y = g.narrow ? (side ? g.top + b * g.up : g.board.y + g.board.s + b * Math.max(30, g.floor - g.board.y - g.board.s)) : b * g.h;
+    const size = 5 + 9 * hash(i + 9) ** 3;
+    put(0, i, x, y, size, size, TILT, i % 4 ? 0 : 0.5);
+    put(1, i, x, y, size * 1.2, size * 1.2, TILT, i % 2 ? 0.5 : 1);
+    // Three long diagonals.
+    const lane = i % 3, along = (((i / 3) | 0) + 0.5) / Math.ceil(n / 3) - 0.5, L = Math.hypot(g.w, g.h), off = (lane - 1) * g.unit * 0.72;
+    const dx = Math.cos(TILT), dy = Math.sin(TILT);
+    put(2, i, g.cx + dx * along * L - dy * off, g.cy + dy * along * L + dx * off, 26, 5, TILT, 0.95);
+    // Beads on the orbit.
+    const th = (i / n) * TAU, A = g.unit * (g.narrow ? 0.62 : 0.98), B = g.unit * (g.narrow ? 0.34 : 0.5), ex = Math.cos(th) * A, ey = Math.sin(th) * B;
+    put(3, i, g.cx + ex * dx - ey * dy, (g.narrow ? g.board.y - 10 : g.cy) + ex * dy + ey * dx, i % 8 ? 9 : 22, i % 8 ? 6 : 20, TILT, 1);
+    put(4, i, x, y, 60 + 70 * hash(i + 21), 6, TILT, 1);
+  }
+
+  step(dt, { beat, energy, hush = 0, advance = 0, spb = 0.5 }) {
+    const delta = Math.max(0, beat - this.beat);
+    this.beat = beat;
+    this.advance += (advance - this.advance) * (1 - Math.exp(-dt * 3));
+    this.hush = hush;
+    for (let k = 0; k < 5; k++) this.energy[k] = energy[k] * (1 - 0.8 * hush);
+    const w = 5.8 / (SETTLE * spb), calm = 1 - 0.65 * hush;
+    const e = Math.exp(-w * dt), elapsed = this.calm ? 0.12 * delta : delta;
+    this.motion += elapsed * calm;
+    this.scroll += elapsed * calm * (0.1 + 0.22 * clamp(this.s[5]));
+    this.spin += elapsed * (0.1 + 0.08 * clamp(this.s[4])) * (1 - 0.5 * hush);
+    for (let k = 1; k <= 4; k++) ease(this.s, this.sv, k, this.act >= k ? 1 : 0, w, dt, e);
+    ease(this.s, this.sv, 5, this.act === 4 ? 1 : 0, w, dt, e);
+    const base = this.act * this.count * PARTS, since = (beat - (this.since ?? 0));
+    for (let i = 0; i < this.count; i++) {
+      // The outer shapes answer up to two beats later, so growth reads as a ripple and not as a switch.
+      if (since >= 0 && since < (i % 3) * 0.8) continue;
+      for (let k = i * PARTS, end = k + PARTS; k < end; k++) ease(this.p, this.v, k, this.aim[base + k], w, dt, e);
+    }
+  }
+
+  /** A colour in the normal picture, or one of the two poster inks in FEVER. */
+  c(colour, ink = true) {
+    if (!this.duo) return colour;
+    return this.flip ? (ink ? LEMON : INK) : ink ? INK : DUO[this.track.id];
+  }
+
+  draw(ctx, field) {
+    const { g } = this;
+    ctx.fillStyle = this.c(DEEP, false); ctx.fillRect(0, 0, g.w, g.h);
+    if (this.duo) { this.screenPrint(ctx); return; }
+    this.halftone(ctx, '#713ABB', 0.23 + 0.12 * this.s[1]);
+    this[`back_${this.track.id}`](ctx);
+    this[`hero_${this.track.id}`](ctx);
+    this[`front_${this.track.id}`](ctx);
+    if (this.s[4] > 0.01) this.runway(ctx);
+    this.shapes(ctx, field);
+    // Withdraw over two beats. The growing scene keeps its phase throughout
+    // the print, so the full palette comes back at the player's current act.
+    if (this.outro > this.beat && !this.calm) {
+      const paper = DUO[this.track.id];
+      ctx.save(); ctx.globalAlpha = smooth((this.outro - this.beat) / 2);
+      ctx.fillStyle = paper; ctx.fillRect(0, 0, g.w, g.h);
+      this.screenPrint(ctx, INK, paper); ctx.restore();
+    }
+  }
+
+  // These corner screens are cached at layout size. In FEVER the same dots
+  // print at 100% coverage, with no highlights or translucent gradients.
+  halftone(ctx, colour, opacity) {
+    if (!this.dots) {
+      const { w, h, narrow } = this.g, path = this.dots = new Path2D();
+      const step = narrow ? 11 : 15;
+      for (const xSign of [-1, 1]) for (const ySign of [-1, 1]) {
+        for (let row = 0; row < 18; row++) for (let col = 0; col < 16; col++) {
+          const x = (col + (row % 2) * .5) * step, y = row * step * .82;
+          const r = step * .41 * (1 - Math.hypot(x, y) / (step * (narrow ? 9 : 16)));
+          if (r < .65) continue;
+          const px = xSign > 0 ? x : w - x, py = ySign > 0 ? y + this.g.top : h - y;
+          path.moveTo(px + r, py); path.arc(px, py, r, 0, TAU);
         }
       }
-      this.windows.sort((a, b) => a.at - b.at);
     }
-    this.sheets = [0, 1].map(() => surface(this.track.id === 'candy' ? w * dpr : 1, this.track.id === 'candy' ? (u + 4) * dpr : 1));
-    this.lit = 0; this.fresh = [];
-
-    // Hills for the two worlds without a city.
-    const n = Math.ceil(w / (u * 0.09)) + 2;
-    this.ridges = [0, 1].map((near) => Array.from({ length: n }, (_, i) => {
-      const x = i * u * 0.09, k = i * (near ? 0.62 : 0.41) + near * 9;
-      const soft = 0.5 + 0.5 * Math.sin(k) * Math.cos(k * 0.37 + 1), jag = i % 2 ? hash(i + near * 31) : 0.15;
-      return [x, horizon - u * (near ? 0.04 : 0.09) - u * (this.track.id === 'cyber' ? soft * 0.13 : (soft * 0.4 + jag * 0.6) * (near ? 0.15 : 0.24))];
-    }));
+    const alpha = ctx.globalAlpha;
+    ctx.globalAlpha = opacity * alpha; ctx.fillStyle = colour; ctx.fill(this.dots); ctx.globalAlpha = alpha;
   }
 
-  clearWindows() {
-    for (const c of this.sheets || []) c.getContext('2d').clearRect(0, 0, c.width, c.height);
-    this.lit = 0; this.fresh = [];
-  }
-
-  // ---- frame ----------------------------------------------------------------------------------
-  update(t, dt, playing) {
-    const back = this.act < this.at;
-    this.at += clamp(this.act - this.at, -dt * 1.6, dt * (back ? 1 : 0.75));
-    this.wake = this.wakeTo < this.wake ? this.wakeTo : Math.min(this.wakeTo, this.wake + dt * 0.5);
-    this.glow = Math.max(0, this.glow - dt * 1.5);
-    this.hurt += ((this.broken ? 1 : 0) - this.hurt) * Math.min(1, dt * 5);
-    // The scenery picks up speed with the acts and stops dead after a miss.
-    const to = this.broken ? 0 : (0.25 + smooth(this.at - 1) * 1.25) * (this.reduced ? 0.2 : 1) * (playing ? 1 : 0.4);
-    this.speed += (to - this.speed) * Math.min(1, dt * 2.5);
-    this.run += this.speed * dt;
-    this.waves = this.waves.filter((v) => t - v.t < 1150);
-    this.pops = this.pops.filter((p) => t - p.t < 1050);
-  }
-
-  /** Strength 0..1 of the light waves passing over a point right now. */
-  waveAt(x, y) {
-    let k = 0;
-    for (const v of this.waves) if (v.r > 0) k = Math.max(k, v.power * Math.exp(-(((Math.hypot(x - v.x, y - v.y) - v.r) / (this.v.size * 0.22)) ** 2)) * v.fade);
-    return k;
-  }
-
-  /** g is scaled to CSS pixels. */
-  draw(g, { t, dt, beat, pulse, spectrum, playing }) {
-    this.update(t, dt, playing);
-    const { w, h, horizon, top } = this.v, at = this.at, [c1, c2, c3] = this.colors;
-    const reach = Math.hypot(w, h);
-    for (const v of this.waves) { const p = clamp((t - v.t) / 1150); v.r = p > 0 ? reach * (0.02 + outCubic(p) * 0.98) : 0; v.fade = 1 - p * p; }
-
-    const sky = lerpLook(this.look.sky, at), ground = lerpLook(this.look.ground, at);
-    const air = g.createLinearGradient(0, Math.min(0, top), 0, horizon);
-    air.addColorStop(0, sky[0]); air.addColorStop(0.55, sky[1]); air.addColorStop(1, sky[2]);
-    g.fillStyle = air; g.fillRect(0, 0, w, horizon + 1);
-    const soil = g.createLinearGradient(0, horizon, 0, h);
-    soil.addColorStop(0, ground[0]); soil.addColorStop(0.7, ground[1]); soil.addColorStop(1, ground[1]);
-    g.fillStyle = soil; g.fillRect(0, horizon, w, h - horizon);
-    g.globalAlpha = 0.1; g.drawImage(this.dots, 0, 0, w, h);
-    g.globalAlpha = 0.07 + (this.reduced ? 0 : 0.07 * pulse);
-    g.drawImage(this.drift.sheet, this.reduced ? 0 : -(t * 0.016 % this.drift.lap), 0, w + this.drift.lap, horizon);
-    g.globalAlpha = 1;
-
-    const f = { t, beat, pulse, spectrum, far: lerpLook(this.look.far, at), near: lerpLook(this.look.near, at),
-      // Presence of each act's own layer. Layers overlap while the acts cross-fade.
-      two: smooth(at), three: smooth(at - 1), four: smooth(at - 2), quiet: 1 - smooth(at - 0.6) };
-    this[this.track.id](g, f);
-
-    // Light waves run from the tile across the whole scene to the stage.
-    for (const v of this.waves) if (v.r > 0) {
-      const thick = this.v.size * 0.055 * v.power * v.fade;
-      g.globalAlpha = 0.5 * v.power * v.fade; g.strokeStyle = v.color; g.lineWidth = Math.max(1, thick);
-      g.beginPath(); g.arc(v.x, v.y, v.r, 0, TAU); g.stroke();
-      g.globalAlpha *= 0.7; g.lineWidth = Math.max(1, thick * 0.3);
-      g.beginPath(); g.arc(v.x, v.y, Math.max(0, v.r - thick * 1.8), 0, TAU); g.stroke();
-    }
-    g.globalAlpha = 1;
-    this.drawPops(g, t);
-    if (this.hurt > 0.01) { g.globalAlpha = this.hurt * 0.5; g.fillStyle = mix(INK, c1, 0.12); g.fillRect(0, 0, w, h); g.globalAlpha = 1; }
-  }
-
-  // ---- track 1: a night out in a candy-coloured Shibuya ----------------------------------------
-  candy(g, f) {
-    const { w, u, horizon, cx, cy, size } = this.v, [c1, c2, c3] = this.colors;
-    this.stars(g, f.t, 26, 0.85 * (1 - f.three * 0.7));
-    if (f.four > 0.01) { this.rays(g, cx, horizon, 18, this.run * 0.16, ['#FFF7C2', '#FF8CC0', '#8FF0FF'], f.four * 0.5); this.aurora(g, f, ['#FFF3B0', '#7DF3FF', '#FF7DC4'], f.four * 0.55); }
-    this.clouds(g, f.two * (1 - f.four * 0.45), f.three > 0.5 ? c3 : c2);
-    if (f.three > 0.01) this.meteors(g, 9, [c2, c3, '#FFFFFF', c1], f.three * (1 - f.four * 0.6));
-    if (f.four > 0.01) this.fireworks(g, f, [c2, '#FFFFFF', c3, c1]);
-
-    // New windows are added to the sheets and flare for a moment.
-    const count = Math.round(this.wake * this.windows.length), { dpr } = this.v, sheet = this.sheets.map((c) => c.getContext('2d'));
-    if (count < this.lit) this.clearWindows();
-    for (; this.lit < count; this.lit++) {
-      const n = this.windows[this.lit], q = sheet[n.near];
-      q.fillStyle = n.color; q.fillRect(n.x * dpr, (n.y - horizon + u) * dpr, n.w * dpr, n.h * dpr);
-      if (this.fresh.length < 90) this.fresh.push({ n, t: f.t });
-    }
-    this.fresh = this.fresh.filter((e) => f.t - e.t < 520);
-    for (const near of [0, 1]) {
-      const fill = near ? f.near : f.far;
-      g.fillStyle = fill; g.beginPath();
-      for (const b of this.blocks[near]) {
-        g.rect(b.x, b.y, b.w, b.h + 1);
-        if (b.roof === 1) { g.moveTo(b.x, b.y + 1); g.lineTo(b.x + b.w, b.y - b.w * 0.35); g.lineTo(b.x + b.w, b.y + 1); }
-        else if (b.roof === 2) g.rect(b.x + b.w * 0.2, b.y - b.w * 0.22, b.w * 0.6, b.w * 0.24);
-        else if (b.roof === 3) g.rect(b.x + b.w * 0.46, b.y - b.w * 0.6, Math.max(1.5, b.w * 0.07), b.w * 0.62);
-        else if (b.roof === 4) { g.moveTo(b.x + b.w * 0.9, b.y + 1); g.arc(b.x + b.w * 0.5, b.y + 1, b.w * 0.4, 0, Math.PI, true); }
+  screenPrint(ctx, ink = this.c(INK), paper = this.c(INK, false)) {
+    const { g, track, energy } = this, { w, h, cx, cy, narrow } = g;
+    const hero = this.hero(), R = Math.hypot(w, h);
+    const radius = hero.r * (1.08 + (track.id === 'starlight' ? 0 : .012 * energy[0]));
+    const arc = (r, a, b, width, colour) => {
+      ctx.beginPath(); ctx.arc(hero.x, hero.y, r, a, b);
+      ctx.lineWidth = width; ctx.strokeStyle = colour; ctx.stroke();
+    };
+    ctx.lineJoin = 'miter';
+    if (track.id === 'candy') {
+      // Alternating wedges, solid grooves and two narrow vinyl reflections.
+      ctx.fillStyle = ink; ctx.beginPath();
+      for (let k = 0; k < 12; k++) {
+        const a = k * TAU / 12 + this.spin * .18;
+        ctx.moveTo(cx, cy); ctx.lineTo(cx + Math.cos(a) * R, cy + Math.sin(a) * R);
+        ctx.lineTo(cx + Math.cos(a + .17) * R, cy + Math.sin(a + .17) * R); ctx.closePath();
       }
-      g.fill();
-      g.globalAlpha = (near ? 0.8 : 0.52) + (this.reduced ? 0.1 : (near ? 0.2 : 0.26) * f.pulse); // the windows breathe with the kick drum
-      g.drawImage(this.sheets[near], 0, horizon - u, this.sheets[near].width / dpr, this.sheets[near].height / dpr);
-      g.globalAlpha = 1;
-      // A passing light wave rolls along the rooftops as a line of neon.
-      for (const b of this.blocks[near]) {
-        const k = Math.max(this.waveAt(b.x + b.w / 2, b.y), f.three * 0.45 * Math.max(0, Math.sin(b.x * 0.012 - f.beat * Math.PI * 0.5)) ** 6);
-        if (b.sign && f.two > 0.02) { // vertical shop signs
-          const s = Math.max(3, b.w * 0.13);
-          g.globalAlpha = f.two * (0.7 + f.pulse * 0.3); g.fillStyle = b.sign; g.fillRect(b.x + b.w - s * 0.4, b.y + b.h * 0.12, s, b.h * 0.42);
-          g.fillStyle = fill; for (let i = 1; i < 5; i++) g.fillRect(b.x + b.w - s * 0.1, b.y + b.h * (0.12 + i * 0.084) - s * 0.15, s * 0.4, s * 0.3);
+      ctx.fill(); this.halftone(ctx, ink, 1);
+      ctx.beginPath(); ctx.arc(hero.x, hero.y, radius, 0, TAU); ctx.fill();
+      for (const [size, width] of [[1.02,.018],[.92,.055],[.85,.012],[.75,.085],[.61,.012],[.55,.04]])
+        arc(radius * size, 0, TAU, radius * width, paper);
+      for (const side of [0, Math.PI]) {
+        const a = this.spin + side;
+        arc(radius * .84, a, a + .2, radius * .17, paper);
+        arc(radius * .84, a + .26, a + .29, radius * .17, paper);
+      }
+    } else if (track.id === 'cyber') {
+      this.halftone(ctx, ink, 1);
+      const base = narrow ? hero.y : cy + radius * .12;
+      ctx.save(); ctx.translate(hero.x, base); ctx.scale(1.18, 1);
+      for (const [r, col] of [[1.24,ink],[1.22,paper],[1.16,ink],[1.11,paper],[1,ink],[.91,paper],[.84,ink]]) {
+        ctx.beginPath(); ctx.arc(0, 0, radius * r, Math.PI, TAU); ctx.closePath(); ctx.fillStyle = col; ctx.fill();
+      }
+      ctx.restore();
+      for (let i = -2; i <= 2; i++) {
+        const x = hero.x + i * radius * .49;
+        ctx.lineWidth = radius * .13; ctx.strokeStyle = ink; ctx.beginPath();
+        for (let y = base - 2; y <= h + 20; y += 16) ctx.lineTo(x + Math.sin(y * .018 - this.motion + i) * 19, y);
+        ctx.stroke();
+      }
+      for (let k = 0; k < 5; k++) this.wave(ctx, g.floor - 103 + k * 24, 14, 65, this.motion * .64 + k * .5, k % 2 ? paper : ink);
+    } else {
+      for (let j = -6; j <= 6; j++) this.strip(ctx, -R, R, g.unit * j * .19, (j % 2 ? .055 : .017) * g.unit, ink);
+      this.halftone(ctx, ink, 1);
+      for (const [s, col] of [[1.55,ink],[1.43,paper],[1.32,ink],[1.12,paper],[1.05,ink]]) {
+        ctx.fillStyle = col; ctx.beginPath();
+        for (let i = 0; i < 36; i++) {
+          const a = i * TAU / 36 + TILT / 4, r = radius * s * (i % 2 ? .68 : 1 + hash(i) * .2);
+          ctx.lineTo(hero.x + Math.cos(a) * r, hero.y + Math.sin(a) * r);
         }
-        if (k > 0.04) { g.globalAlpha = Math.min(1, k); g.fillStyle = near ? c2 : c3; g.fillRect(b.x, b.y - 2, b.w, Math.max(2, u * 0.008)); g.globalAlpha = Math.min(0.3, k * 0.3); g.fillRect(b.x, b.y, b.w, b.h); }
+        ctx.closePath(); ctx.fill();
       }
-      g.globalAlpha = 1;
+      this.star(ctx, hero.x, hero.y, radius * 1.13, .22); ctx.fillStyle = paper; ctx.fill();
     }
-    // The record stands in front of the skyline and sinks behind it again when dawn breaks.
-    const disc = f.three * (1 - f.four);
-    if (disc > 0.01) this.vinyl(g, cx, cy - size * 0.05, size * 0.43 * (1 + f.pulse * 0.02), disc, f.beat);
-    g.fillStyle = '#FFFFFF';
-    for (const { n, t } of this.fresh) { const k = 1 - (f.t - t) / 520, o = n.w * 0.45 * k; g.globalAlpha = k; g.fillRect(n.x - o, n.y - o, n.w + o * 2, n.h + o * 2); }
-    g.globalAlpha = 1;
-    this.lanes(g, f, c3, c1);
-    this.soundLine(g, f, c3);
   }
 
-  // ---- track 2: a deep sea wired with light -----------------------------------------------------
-  cyber(g, f) {
-    const { w, u, horizon, cx, size } = this.v, [c1, c2, c3] = this.colors;
-    if (f.four > 0.01) { this.rays(g, cx, horizon, 16, this.run * 0.12, ['#DFFFF6', '#19E8FF', '#8C6BFF'], f.four * 0.42); this.aurora(g, f, ['#E6FFF8', '#1DF2FF', '#7C5CFF', '#38FFC0'], f.four * 0.6); }
-    // Sonar: half rings leave the horizon once every two bars.
-    g.lineWidth = Math.max(1.5, u * 0.005);
-    for (let i = 0; i < 4; i++) {
-      const p = frac(f.beat / 8 * (this.reduced ? 0.5 : 1) + i / 4);
-      g.globalAlpha = (1 - p) * (0.62 - f.three * 0.35); g.strokeStyle = i % 2 ? c1 : c2;
-      g.beginPath(); g.arc(cx, horizon, p * Math.max(w * 0.6, u * 1.2), Math.PI, TAU); g.stroke();
-    }
-    // Slow curtains of cyan and violet.
-    if (f.two > 0.01) for (let i = 0; i < 6; i++) {
-      const x0 = w * (0.06 + i * 0.18), wide = u * 0.1 * (1 + hash(i) * 0.7);
-      g.globalAlpha = f.two * (0.17 + this.waveAt(x0, horizon - u * 0.5) * 0.35); g.fillStyle = [c1, c2, c3][i % 3];
-      g.beginPath();
-      const sway = (y) => Math.sin(y / u * 4 + this.run * 1.8 + i * 1.7) * u * 0.05;
-      for (let k = 0; k <= 10; k++) { const y = horizon - (k / 10) * (u + 20); g.lineTo(x0 + sway(y), y); }
-      for (let k = 10; k >= 0; k--) { const y = horizon - (k / 10) * (u + 20); g.lineTo(x0 + wide + sway(y + u * 0.08), y); }
-      g.fill();
-    }
-    g.lineWidth = 1.5; g.strokeStyle = '#BFF6FF';
-    for (let i = 0; i < 16; i++) {
-      const p = frac(hash(i * 5) + this.run * (0.06 + hash(i) * 0.07)), r = u * (0.006 + hash(i * 3) * 0.016) + 1;
-      g.globalAlpha = 0.55 * Math.sin(p * Math.PI);
-      g.beginPath(); g.arc(w * hash(i * 9 + 2) + Math.sin(p * 9 + i) * u * 0.02, horizon - p * u, r, 0, TAU); g.stroke();
-    }
-    g.globalAlpha = 1;
-    if (f.three > 0.01) { this.scan(g, f, c1); if (f.four > 0.01) this.fireworks(g, f, [c1, '#FFFFFF', c2]); }
-    this.ridge(g, f.far, 0, f, c2);
-    this.jellies(g, f);
-    this.ridge(g, f.near, 1, f, c1);
-    this.lanes(g, f, c1, c2, true);
-    if (f.four > 0.01) this.swell(g, f, [c1, '#E6FFF8', c2]);
-    this.soundLine(g, f, c1);
-  }
-
-  jellies(g, f) {
-    const { w, u, horizon } = this.v, [c1, c2, c3] = this.colors, count = Math.round(this.wake * JELLIES);
-    for (let i = 0; i < count; i++) {
-      this.born[i] ??= f.t;
-      const k = clamp((f.t - this.born[i]) / 1800), rise = outCubic(k), bob = Math.sin(f.beat * 0.8 + i * 2) * (this.reduced ? 0.2 : 1);
-      // The golden ratio spreads them over the width; the first ones surface around the performer.
-      const x = w * frac(0.09 + i * 0.6180339), y0 = horizon - u * (0.24 + hash(i * 4 + 1) * 0.58), y = lerp(horizon + u * 0.1, y0, rise) + bob * u * 0.015;
-      const kick = this.waveAt(x, y), s = Math.max(9, u * (0.034 + hash(i + 40) * 0.032)) * (1 + kick * 0.3), squeeze = 1 + Math.sin(f.beat * Math.PI + i) * 0.08 * (this.reduced ? 0.3 : 1);
-      const color = [c1, c2, c3, '#7DFFE0'][i % 4];
-      g.save(); g.translate(x, y - kick * u * 0.05); g.rotate(Math.sin(f.beat * 0.5 + i) * 0.12);
-      g.strokeStyle = color; g.lineWidth = Math.max(1.5, s * 0.13); g.lineCap = 'round'; const light = this.reduced ? 1 : 0.8 + 0.2 * f.pulse; g.globalAlpha = 0.8 * rise * light;
-      for (let n = -2; n <= 2; n++) {
-        g.beginPath();
-        for (let q = 0; q <= 6; q++) g.lineTo(n * s * 0.36 + Math.sin(q * 0.9 - f.beat * 1.6 + n) * s * 0.13 * q / 3, s * 0.1 + q * s * (n % 2 ? 0.27 : 0.36));
-        g.stroke();
+  // ---- The batch ----------------------------------------------------------------------------------------------
+  shapes(ctx, field) {
+    const { p, g, energy, motion: beat, track } = this, id = track.id, flow = clamp(this.s[5]), lines = clamp(this.s[2] - this.s[3]), skip = this.quality ? 2 : 1;
+    const inks = id === 'candy' ? [PINK, LEMON, CYAN] : id === 'cyber' ? [CYAN, VIOLET, PINK] : [GOLD, '#FFFFFF', PINK];
+    const kick = energy[0] * 6, reach = Math.hypot(g.w, g.h);
+    ctx.lineCap = id === 'starlight' ? 'butt' : 'round';
+    for (let c = 0; c < 3; c++) {
+      ctx.strokeStyle = ctx.fillStyle = inks[c];
+      for (let i = c; i < this.count; i += 3 * skip) {
+        const k = i * PARTS, seed = hash(i + 1);
+        let x = p[k + X], y = p[k + Y], len = p[k + LEN], wid = p[k + WID], rot = p[k + ROT], a = p[k + ALPHA];
+        // The stream: outward, down past a rising camera, or up along the diagonal.
+        const f = frac(seed + this.scroll * (id === 'candy' ? 1 : 0.8)), fade = Math.min(1, 6 * f, 6 * (1 - f));
+        if (id === 'candy') {
+          const dx = x - g.cx, dy = y - g.cy, d = Math.hypot(dx, dy) || 1, r = lerp(d + kick + 5 * Math.sin(beat * Math.PI / 2 + i % 3), g.unit * (0.5 + 0.8 * f), flow);
+          x = g.cx + (dx / d) * r; y = g.cy + (dy / d) * r; a *= lerp(1, fade, flow);
+          wid *= 1 + 0.35 * energy[i % 3 ? 3 : 0];
+        } else if (id === 'cyber') {
+          const w = clamp(1 - this.s[2] + flow);
+          y = lerp(y + Math.sin(x * 0.011 + beat * 0.8 + (i % 4)) * (16 + 12 * energy[2]) * lines, frac(y / g.h + this.scroll * (0.25 + flow)) * (g.h + 160) - 80, w);
+          x += Math.sin(y * 0.012 + beat * 0.7) * 11 * clamp(this.s[3]) * (1 - flow);
+          rot += Math.cos(x * 0.011 + beat * 0.8 + (i % 4)) * 0.3 * lines;
+          wid *= 1 + 0.4 * energy[i % 2 ? 3 : 2];
+        } else {
+          const cos = Math.cos(TILT), sin = Math.sin(TILT), off = -(x - g.cx) * sin + (y - g.cy) * cos, run = (f - 0.5) * reach;
+          x = lerp(x, g.cx + cos * run - sin * off, flow); y = lerp(y, g.cy + sin * run + cos * off, flow); a *= lerp(1, fade, flow);
+          const twinkle = 1 + 0.5 * energy[3 + (i % 2)]; len *= twinkle; wid *= twinkle;
+        }
+        if (field) { const o = field.sample(x, y); x += o[0]; y += o[1]; }
+        if (a < 0.02 || x < -200 || y < -200 || x > g.w + 200 || y > g.h + 200) continue;
+        ctx.globalAlpha = clamp(a);
+        const ux = Math.cos(rot), uy = Math.sin(rot);
+        if (id === 'starlight') {
+          // A four-point star that stretches into a slash.
+          const l = len, s = Math.max(1.5, wid), n = 0.22;
+          ctx.beginPath(); ctx.moveTo(x + ux * l, y + uy * l);
+          ctx.lineTo(x + (ux - uy) * s * n, y + (uy + ux) * s * n); ctx.lineTo(x - uy * s, y + ux * s); ctx.lineTo(x + (-ux - uy) * s * n, y + (-uy + ux) * s * n);
+          ctx.lineTo(x - ux * l, y - uy * l); ctx.lineTo(x + (-ux + uy) * s * n, y + (-uy - ux) * s * n); ctx.lineTo(x + uy * s, y - ux * s); ctx.lineTo(x + (ux + uy) * s * n, y + (uy - ux) * s * n);
+          ctx.closePath(); ctx.fill();
+        } else {
+          const h = Math.max(0.01, len / 2), b = p[k + BEND];
+          ctx.lineWidth = Math.max(1, wid);
+          ctx.beginPath(); ctx.moveTo(x - ux * h, y - uy * h);
+          if (b > 0.3) ctx.quadraticCurveTo(x + uy * b, y - ux * b, x + ux * h, y + uy * h); else ctx.lineTo(x + ux * h, y + uy * h);
+          ctx.stroke();
+        }
       }
-      g.globalAlpha = rise * light; g.scale(squeeze, 2 - squeeze); g.fillStyle = color;
-      g.beginPath(); g.arc(0, 0, s, Math.PI, 0); for (let n = 0; n < 4; n++) g.arc(s * 0.75 - n * s * 0.5, 0, s * 0.25, 0, Math.PI); g.fill();
-      g.fillStyle = 'rgba(255,255,255,.75)'; g.beginPath(); g.ellipse(-s * 0.4, -s * 0.5, s * 0.2, s * 0.12, -0.7, 0, TAU); g.fill();
-      g.globalAlpha = rise * (0.25 + f.pulse * 0.25 + kick * 0.5); g.fillStyle = '#FFFFFF'; g.beginPath(); g.arc(0, -s * 0.05, s * 0.55, Math.PI, 0); g.fill();
-      g.restore();
     }
-    this.jelliesUp = count;
+    ctx.globalAlpha = 1; ctx.lineCap = 'butt';
   }
 
-  // ---- track 3: from a midnight chart to a supernova --------------------------------------------
-  starlight(g, f) {
-    const { w, u, horizon, cx, cy, size } = this.v, [c1, c2, c3] = this.colors;
-    if (f.four > 0.01) this.rays(g, cx, cy, 20, this.run * 0.14, ['#FFF7D0', '#FFC93B', '#FF6A4A'], f.four * 0.6);
-    this.stars(g, f.t, 34, 1 - f.four * 0.6);
-    // Engraved star chart, turning very slowly.
-    const chart = 0.55 * (1 - f.three * 0.75), r0 = Math.max(u * 0.5, size * 0.46);
-    if (chart * (1 - f.four) > 0.01) {
-      g.save(); g.translate(cx, cy); g.rotate(this.run * 0.05); g.globalAlpha = chart * (1 - f.four); g.strokeStyle = '#D9C8FF'; g.lineWidth = 1.2;
-      g.beginPath();
-      for (const k of [0.45, 0.72, 1, 1.04]) { g.moveTo(r0 * k, 0); g.arc(0, 0, r0 * k, 0, TAU); }
-      for (let i = 0; i < 60; i++) { const a = (i / 60) * TAU, k = i % 5 ? 1.08 : 1.15; g.moveTo(Math.cos(a) * r0 * 1.04, Math.sin(a) * r0 * 1.04); g.lineTo(Math.cos(a) * r0 * k, Math.sin(a) * r0 * k); }
-      for (let i = 0; i < 12; i++) { const a = (i / 12) * TAU; g.moveTo(Math.cos(a) * r0 * 0.45, Math.sin(a) * r0 * 0.45); g.lineTo(Math.cos(a) * r0, Math.sin(a) * r0); }
-      g.stroke(); g.restore();
+  // ---- 01 CANDY POP: everything springs out of the centre; the main shape is a giant record -------------------
+  hero() { const { g } = this; return g.narrow ? { x: g.cx, y: g.board.y + 6, r: clamp(g.up * 0.94, 104, g.w * 0.47) } : { x: g.cx, y: g.cy, r: g.unit * (this.track.id === 'candy' ? 0.712 : 0.62) }; }
+
+  back_candy(ctx) {
+    const { s, g } = this, h = this.hero(), [, , , s3, s4] = s;
+    if (s3 < 0.01) return;
+    ctx.globalAlpha = smooth(s3 * 2);
+    const step = h.r * (g.narrow ? 0.3 : 0.2), noon = [ORANGE, PLUM, PINK, '#4A1580', '#2A1257'], dawn = [LEMON, ORANGE, PINK, '#B01C8C', '#5A1880'], pad = this.energy[2] * 8;
+    for (let j = 4; j >= 0; j--) {
+      const grow = smooth(s3 * 1.8 - j * 0.2);
+      if (grow <= 0) continue;
+      ctx.fillStyle = mix(noon[j], dawn[j], clamp(s4)); ctx.beginPath();
+      ctx.arc(h.x, h.y, h.r * (1.1 + 0.12 * s4) + step * (j + 0.35 * (j > 0)) * grow + pad * j * 0.4, 0, TAU); ctx.fill();
     }
-    // The lone star of act I stays on as the brightest one.
-    g.globalAlpha = 1 - f.three * 0.7; g.fillStyle = '#FFF3C4';
-    star(g, cx - size * 0.36, cy - size * 0.4, Math.max(8, u * 0.035) * (1 + f.pulse * 0.25), 0.22, 4); g.fill(); g.globalAlpha = 1;
-    if (f.two > 0.01) this.dust(g, f, [c1, '#FFFFFF', c3]);
-    if (f.three > 0.01) { this.meteors(g, 10, [c1, c2, '#FFFFFF', '#FF8A3D'], f.three * (1 - f.four * 0.5)); this.orbits(g, f, cx, cy, size); }
-    this.constellations(g, f);
-    if (f.four > 0.01) {
-      g.save(); g.translate(cx, cy);
-      [[0.62, '#FF6A4A', 1], [0.5, '#FFC93B', -1], [0.38, '#FFF7D0', 1]].forEach(([k, color, way], i) => {
-        g.globalAlpha = f.four * 0.8; g.fillStyle = color;
-        star(g, 0, 0, size * k * (1 + f.pulse * 0.06) * (0.4 + 0.6 * f.four), 0.72, 12 + i * 4, this.run * 0.3 * way); g.fill();
+    // Rays between the bands and the edge of the screen.
+    const R = Math.hypot(g.w, g.h) * clamp(s3), n = 16;
+    ctx.globalAlpha = 0.2 + 0.1 * this.energy[1]; ctx.fillStyle = mix(VIOLET, LEMON, clamp(s4)); ctx.beginPath();
+    for (let k = 0; k < n; k++) {
+      const a = (k / n) * TAU + this.spin * 0.35;
+      ctx.moveTo(h.x, h.y); ctx.lineTo(h.x + Math.cos(a) * R, h.y + Math.sin(a) * R); ctx.lineTo(h.x + Math.cos(a + 0.15) * R, h.y + Math.sin(a + 0.15) * R); ctx.closePath();
+    }
+    ctx.fill(); ctx.globalAlpha = 1;
+  }
+
+  hero_candy(ctx) {
+    const { s } = this, h = this.hero(), [, s1, s2, s3, s4] = s;
+    const R = h.r * (0.94 + 0.06 * s1 + 0.07 * s2 + 0.05 * s3) * (1 + 0.018 * this.energy[0]), fill = clamp(s2 * 1.1), full = clamp(s3), sun = clamp(s4);
+    ctx.save(); ctx.translate(h.x, h.y);
+    // Disc, then the grooves from outside in. Each is flat colour between hard edges.
+    if (fill > 0.01) { ctx.globalAlpha = fill; ctx.fillStyle = '#1C0B3D'; ctx.beginPath(); ctx.arc(0, 0, R, 0, TAU); ctx.fill(); ctx.globalAlpha = 1; }
+    const groove = [PINK, '#1C0B3D', LEMON, '#1C0B3D', PINK, '#2A1257'], dawn = ['#FF4A6E', ORANGE, '#FF9A3D', '#FFB52E', '#FFD028', LEMON];
+    if (full > 0.01) groove.forEach((c, j) => {
+      const on = smooth(full * 1.8 - j * 0.14); if (on <= 0) return;
+      ctx.fillStyle = mix(mix('#1C0B3D', c, on), dawn[j], sun);
+      ctx.beginPath(); ctx.arc(0, 0, R * (0.97 - j * 0.085), 0, TAU); ctx.fill();
+    });
+    // The record's sheen: two wedges that show it turning.
+    if (fill > 0.01 && sun < 0.99) {
+      ctx.globalAlpha = 0.16 * fill * (1 - sun); ctx.fillStyle = '#FFFFFF';
+      for (const o of [0, Math.PI]) { ctx.beginPath(); ctx.moveTo(0, 0); ctx.arc(0, 0, R * 0.97, this.spin * 1.6 + o, this.spin * 1.6 + o + 0.42); ctx.closePath(); ctx.fill(); }
+      ctx.globalAlpha = 1;
+    }
+    // Lit windows: a small town round the rim, one lamp after another.
+    const town = clamp(s2 * 1.2) * (1 - sun);
+    if (town > 0.01) {
+      const n = 48, lit = n * clamp(0.35 + this.advance);
+      for (let row = 0; row < 2; row++) for (let k = 0; k < n; k++) {
+        const on = ((k * 29 + row * 11) % n) < lit * town, a = (k / n) * TAU + this.spin * 0.4, r = R * (0.905 - row * 0.085);
+        if (!on) continue;
+        ctx.fillStyle = [LEMON, PINK, CYAN, LEMON][(k * 7 + row) % 4];
+        ctx.save(); ctx.rotate(a); ctx.translate(r, 0); const hgt = R * 0.05 * (0.7 + 0.3 * this.energy[(k % 4) + 1]); ctx.fillRect(-hgt / 2, -R * 0.016, hgt, R * 0.032); ctx.restore();
+      }
+    }
+    // Sun: slits open across the lower half of the disc.
+    if (sun > 0.01) {
+      ctx.save(); ctx.beginPath(); ctx.arc(0, 0, R * 0.97, 0, TAU); ctx.clip(); ctx.fillStyle = '#B01C8C';
+      for (let j = 0; j < 6; j++) { const y = R * (0.02 + j * 0.165), t = R * (0.018 + j * 0.013) * sun; ctx.fillRect(-R, y - t, 2 * R, t * 2); }
+      if (this.g.narrow) for (let j = 0; j < 4; j++) { const y = -R * (0.14 + j * 0.17), t = R * (0.026 - j * 0.005) * sun; ctx.fillRect(-R, y - t, 2 * R, t * 2); }
+      ctx.restore();
+    }
+    // Outline: always there, thin at the start and heavy later.
+    ctx.globalAlpha = lerp(0.45, 1, clamp(s1)); ctx.strokeStyle = mix(PINK, INK, clamp(s3 * 1.2)); ctx.lineWidth = lerp(3, 7, clamp(s3));
+    ctx.beginPath(); ctx.arc(0, 0, R, 0, TAU); ctx.stroke();
+    if (s3 < 0.98) {
+      ctx.globalAlpha *= 1 - clamp(s3); ctx.lineWidth = 2; ctx.strokeStyle = LEMON;
+      for (const r of [0.86, 0.72]) { ctx.beginPath(); ctx.arc(0, 0, R * r, this.spin + r * 9, this.spin + r * 9 + TAU * (0.3 + 0.5 * clamp(s1))); ctx.stroke(); }
+    }
+    ctx.restore(); ctx.globalAlpha = 1;
+  }
+
+  front_candy(ctx) {
+    // Equaliser skyline along the floor.
+    const { s, g } = this, up = clamp(s[2]); if (up < 0.01) return;
+    const n = g.narrow ? 13 : 32, w = g.w / n, tall = g.narrow ? Math.max(24, (g.floor - g.board.y - g.board.s) * 0.62) : g.h * 0.2;
+    for (let k = 0; k < n; k++) {
+      const edge = Math.abs((k + 0.5) / n - 0.5) * 2, h = tall * up * (0.25 + 0.5 * hash(k + 60) + 0.42 * this.energy[k % 5]) * (g.narrow ? 0.7 + 0.3 * edge : 0.45 + 0.7 * edge), x = k * w;
+      ctx.fillStyle = mix(k % 2 ? '#2A1257' : PLUM, k % 2 ? '#6A1A86' : '#A01E8E', clamp(s[3])); ctx.fillRect(x, g.floor - h, w + 0.5, h + g.h - g.floor);
+      ctx.fillStyle = k % 3 ? PINK : LEMON; ctx.fillRect(x + 3, g.floor - h, w - 6, 4);
+      if (!g.narrow) for (let q = 0; q < 3; q++) if (hash(k * 5 + q) > 0.45) ctx.fillRect(x + w * 0.3, g.floor - h + 16 + q * 18, w * 0.38, 7);
+    }
+  }
+
+  // ---- 02 CYBER PULSE: the camera rises, scenery sinks; the main shape is a flat jellyfish over a sonar ring ------
+  wave(ctx, y, amp, len, phase, fill) {
+    const { g } = this; ctx.fillStyle = fill; ctx.beginPath(); ctx.moveTo(0, g.h);
+    for (let x = 0; x <= g.w + 24; x += 24) ctx.lineTo(x, y + Math.sin(x / len + phase) * amp);
+    ctx.lineTo(g.w + 24, g.h); ctx.closePath(); ctx.fill();
+  }
+
+  back_cyber(ctx) {
+    const { s, g, motion: beat } = this, s3 = clamp(s[3]), s4 = clamp(s[4]), pad = this.energy[2] * 14;
+    if (s3 < 0.01) return;
+    if (s4 > 0.01) { // the surface comes down to meet the camera: light bands from the top edge
+      [['#4A1FA0', 0.34], [VIOLET, 0.22], [PINK, 0.12], ['#FF8AC4', 0.05]].forEach(([c, h], j) => {
+        const y = g.h * h * smooth(s4 * 1.5 - j * 0.12); ctx.fillStyle = c; ctx.beginPath(); ctx.moveTo(0, 0);
+        for (let x = 0; x <= g.w + 24; x += 24) ctx.lineTo(x, y + Math.sin(x / 90 + beat * 0.5 + j) * 9 * s4);
+        ctx.lineTo(g.w + 24, 0); ctx.closePath(); ctx.fill();
       });
-      g.restore(); g.globalAlpha = 1;
-      this.fireworks(g, f, [c1, '#FFFFFF', c2, c3]);
     }
-    this.ridge(g, f.far, 0, f, c3);
-    this.ridge(g, f.near, 1, f, c1);
-    this.lanes(g, f, c1, c2);
-    this.soundLine(g, f, c1);
+    ['#2B1470', '#4322A8', '#1D0E4F'].forEach((c, j) => this.wave(ctx, lerp(g.h + 40, g.h * (0.36 + j * 0.19), smooth(s3 * 1.6 - j * 0.25)) - pad * (j + 1) * 0.4, 20, 120 + j * 40, beat * (0.35 + j * 0.12) + j * 2, c));
   }
 
-  constellations(g, f) {
-    const { w, u, top } = this.v, count = Math.round(this.wake * LINKS), s = Math.max(30, Math.min(u * 0.2, w * 0.13)), fade = 1 - f.four * 0.35;
-    let n = 0;
-    for (const fig of FIGURES) {
-      const p = fig.n.map(([x, y]) => [w * fig.at[0] + x * s, top + u * fig.at[1] + y * s * 0.8]);
-      const used = new Set();
-      for (const [a, b] of fig.e) {
-        if (n >= count) { n++; continue; }
-        this.born[n] ??= f.t;
-        const k = outCubic(clamp((f.t - this.born[n]) / 480)), hot = 1 - clamp((f.t - this.born[n]) / 900);
-        const [x1, y1] = p[a], [x2, y2] = p[b], glow = Math.max(hot, this.waveAt(x1, y1));
-        g.globalAlpha = fade * (this.reduced ? 0.7 : 0.5 + 0.3 * f.pulse) + fade * glow * 0.2; g.strokeStyle = glow > 0.3 ? '#FFFFFF' : this.colors[n % 2 ? 0 : 2]; g.lineWidth = 1.6 + glow * 2.4;
-        g.beginPath(); g.moveTo(x1, y1); g.lineTo(lerp(x1, x2, k), lerp(y1, y2, k)); g.stroke();
-        used.add(a); if (k > 0.9) used.add(b);
-        n++;
+  hero_cyber(ctx) {
+    const { s, g, motion: beat, energy } = this, h = this.hero(), [, s1, s2, s3, s4] = s;
+    const breathe = 0.5 + 0.5 * Math.sin(beat * Math.PI / 2), rx = h.r * (g.narrow ? 1.06 : 1.2) * (1 + 0.03 * breathe), ry = h.r * (g.narrow ? 0.96 : 1.02) * (1 + 0.045 * (1 - breathe)), fill = clamp(s2), full = clamp(s3);
+    const base = g.narrow ? h.y + 8 : g.cy + g.unit * 0.1;
+    // Sonar: half rings keep leaving the dome.
+    ctx.lineWidth = 3;
+    for (let k = 0; k < 4; k++) {
+      const f = frac(beat / 8 + k / 4), a = (1 - f) * lerp(0.35, 0.9, clamp(s1)) * (1 - 0.6 * full) * (1 - 0.5 * this.hush);
+      ctx.globalAlpha = a; ctx.strokeStyle = k % 2 ? VIOLET : CYAN; ctx.beginPath(); ctx.ellipse(h.x, base, rx * (0.8 + f * 0.85), ry * (0.8 + f * 0.85), 0, Math.PI, TAU); ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+    // Five ribbons.
+    const bottom = lerp(g.h * (g.narrow ? 0.9 : 0.72), g.h + 60, clamp(s2)), lay = [-0.92, 0.92, -0.72, 0.72, 0], tone = [CYAN, PINK, VIOLET, CYAN, PINK];
+    const grown = clamp(s2 * 0.9 + s3 * 0.4);
+    if (grown > 0.02) lay.forEach((u, j) => {
+      const x0 = h.x + u * rx * 0.94, wide = (g.narrow ? 13 : 24) * (0.5 + 0.5 * full), end = lerp(base, bottom, grown), left = [], right = [];
+      const stepY = this.quality ? 34 : 22;
+      for (let y = base - 4; y <= end; y += stepY) {
+        const q = (y - base) / Math.max(1, g.h - base), sway = Math.sin(y * 0.0135 - beat * 1.05 + j * 1.3) * (10 + 26 * q) * (0.75 + 0.5 * energy[2]), w = wide * (1 - 0.45 * q) * (0.8 + 0.2 * Math.sin(y * 0.03 + beat));
+        left.push([x0 + sway - w, y]); right.push([x0 + sway + w, y]);
       }
-      g.globalAlpha = fade * (this.reduced ? 1 : 0.75 + 0.25 * f.pulse); g.fillStyle = '#FFF8DC';
-      for (const i of used) { star(g, p[i][0], p[i][1], Math.max(4.5, s * 0.075) * (1 + f.pulse * 0.2 + this.waveAt(...p[i]) * 0.6), 0.36, 4); g.fill(); }
-    }
-    g.globalAlpha = 1;
-    this.linksUp = Math.min(count, LINKS);
-  }
-
-  dust(g, f, colors) {
-    const { w, u, top } = this.v;
-    g.save(); g.translate(w / 2, top + u * 0.42); g.rotate(-0.16);
-    g.fillStyle = '#FFFFFF';
-    for (const [y, th, a] of [[0, 0.24, 0.05], [0.02, 0.13, 0.07]]) { g.globalAlpha = f.two * a; g.fillRect(-w, u * (y - th / 2), w * 2, u * th); }
-    for (let i = 0; i < 70; i++) {
-      const x = (frac(hash(i) + this.run * 0.018) - 0.5) * w * 1.2, y = (hash(i * 7) + hash(i * 3) - 1) * u * 0.16;
-      g.globalAlpha = f.two * (0.35 + 0.5 * Math.abs(Math.sin(f.beat * 0.4 + i))); g.fillStyle = colors[i % 3];
-      const r = 1 + hash(i * 5) * 2.4; g.fillRect(x - r, y - r, r * 2, r * 2);
-    }
-    g.restore(); g.globalAlpha = 1;
-  }
-
-  orbits(g, f, cx, cy, size) {
-    const [c1, c2] = this.colors;
-    g.save(); g.translate(cx, cy); g.rotate(-0.24);
-    for (let i = 0; i < 5; i++) {
-      const rx = size * (0.4 + i * 0.13), ry = rx * 0.4, way = i % 2 ? -1 : 1, a = this.run * (1.3 - i * 0.16) * way;
-      g.globalAlpha = f.three * 0.85; g.strokeStyle = i % 3 === 1 ? c2 : c1; g.lineWidth = Math.max(1.4, size * (i % 2 ? 0.004 : 0.011));
-      g.beginPath(); g.ellipse(0, 0, rx, ry, 0, 0, TAU); g.stroke();
-      g.strokeStyle = '#FFFFFF'; g.lineWidth *= 1.6; g.beginPath(); g.ellipse(0, 0, rx, ry, 0, a, a + 0.7); g.stroke();
-      for (let k = 0; k < 2 + (i % 2); k++) {
-        const b = a + (k / (2 + (i % 2))) * TAU, r = size * (0.018 + hash(i * 3 + k) * 0.014);
-        g.fillStyle = k ? c2 : '#FFF3C4'; g.beginPath(); g.arc(Math.cos(b) * rx, Math.sin(b) * ry, r, 0, TAU); g.fill();
-      }
-    }
-    g.restore(); g.globalAlpha = 1;
-  }
-
-  // ---- shared shapes --------------------------------------------------------------------------
-  stars(g, t, n, alpha) {
-    const { w, u, top } = this.v; g.fillStyle = '#FFFFFF';
-    for (let i = 0; i < n; i++) {
-      g.globalAlpha = alpha * (0.35 + 0.55 * (0.5 + 0.5 * Math.sin(t * 0.0014 + i * 2.1)));
-      star(g, w * hash(i * 2 + 1), top + u * 0.72 * hash(i * 2 + 2) - (i % 3 ? 0 : top * hash(i)), 2.4 + hash(i * 9) * Math.max(3, u * 0.008), 0.32, 4); g.fill();
-    }
-    g.globalAlpha = 1;
-  }
-
-  rays(g, x, y, n, turn, colors, alpha) {
-    const reach = Math.hypot(this.v.w, this.v.h), half = TAU / n / 4;
-    g.globalAlpha = alpha;
-    colors.forEach((color, c) => {
-      g.fillStyle = color; g.beginPath();
-      for (let i = c; i < n; i += colors.length) { const a = turn + (i / n) * TAU; g.moveTo(x, y); g.lineTo(x + Math.cos(a - half) * reach, y + Math.sin(a - half) * reach); g.lineTo(x + Math.cos(a + half) * reach, y + Math.sin(a + half) * reach); }
-      g.fill();
+      if (left.length < 2) return;
+      const shape = (a, b) => { ctx.beginPath(); a.forEach(([x, y], i) => ctx[i ? 'lineTo' : 'moveTo'](x, y)); for (let i = b.length - 1; i >= 0; i--) ctx.lineTo(b[i][0], b[i][1]); ctx.closePath(); };
+      shape(left, right); ctx.fillStyle = mix('#241060', tone[j], full); ctx.fill();
+      if (full > 0.05) { ctx.globalAlpha = full; shape(left.map(([x, y], i) => [x + (right[i][0] - x) * 0.58, y]), right); ctx.fillStyle = mix(tone[j], INK, 0.42); ctx.fill(); ctx.globalAlpha = 1; }
+      ctx.strokeStyle = mix(tone[j], INK, full); ctx.lineWidth = lerp(2.5, 4, full); shape(left, right); ctx.stroke();
     });
-    g.globalAlpha = 1;
+    // The dome: half an ellipse with a scalloped hem.
+    const n = 7, dome = (k) => {
+      ctx.beginPath(); ctx.ellipse(h.x, base, rx * k, ry * k, 0, Math.PI, TAU);
+      for (let i = 0; i < n; i++) { const w = (2 * rx * k) / n, x = h.x + rx * k - i * w; ctx.quadraticCurveTo(x - w / 2, base + w * (0.42 + 0.14 * energy[0]), x - w, base); }
+      ctx.closePath();
+    };
+    if (fill > 0.01) {
+      ctx.globalAlpha = fill; dome(1); ctx.fillStyle = mix('#241060', CYAN, full); ctx.fill();
+      dome(0.93); ctx.fillStyle = mix('#2E1680', '#2BB8F0', full); ctx.fill();
+      dome(0.84); ctx.fillStyle = mix('#3A1C9A', '#5B3DF0', full); ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+    if (full > 0.05) { // pink spots on the rim, a flat highlight
+      ctx.globalAlpha = full; ctx.fillStyle = PINK;
+      for (let k = 0; k < 11; k++) { const a = Math.PI + ((k + 0.5) / 11) * Math.PI; ctx.beginPath(); ctx.arc(h.x + Math.cos(a) * rx * 0.89, base + Math.sin(a) * ry * 0.89, (g.narrow ? 4 : 8) * (1 + 0.35 * energy[3]), 0, TAU); ctx.fill(); }
+      ctx.globalAlpha = 1;
+    }
+    dome(1); ctx.globalAlpha = lerp(0.5, 1, clamp(s1)); ctx.strokeStyle = mix(CYAN, INK, full); ctx.lineWidth = lerp(3, 7, full); ctx.stroke(); ctx.globalAlpha = 1;
   }
 
-  aurora(g, f, colors, alpha) {
-    const { w, u, top } = this.v, step = Math.max(12, w / 48);
-    colors.forEach((color, i) => {
-      const y0 = top + u * (0.08 + i * 0.13), wave = (x, o) => (Math.sin(x / w * 7 + this.run * (0.9 + i * 0.2) + i * 2 + o) + 0.5 * Math.sin(x / w * 15 - this.run * 1.2 + i)) * u * 0.045;
-      g.globalAlpha = alpha * (0.75 + f.pulse * 0.25); g.fillStyle = color; g.beginPath();
-      for (let x = -step; x <= w + step; x += step) g.lineTo(x, y0 + wave(x, 0));
-      for (let x = w + step; x >= -step; x -= step) g.lineTo(x, y0 + u * 0.085 * (1 + 0.5 * Math.sin(x / w * 5 + i + this.run)) + wave(x, 0.35));
-      g.fill();
+  front_cyber(ctx) {
+    const { s, g, motion: beat, energy } = this, s2 = clamp(s[2]), s4 = clamp(s[4]);
+    if (s2 > 0.01 && s4 < 0.99) { // small jellies in the wings switch on one by one
+      const n = g.narrow ? 4 : 8, spots = g.narrow ? [[0.1, 0.3], [0.9, 0.36], [0.17, 0.78], [0.84, 0.72]] : [[0.05, 0.3], [0.94, 0.24], [0.12, 0.62], [0.88, 0.55], [0.055, 0.84], [0.95, 0.8], [0.17, 0.12], [0.83, 0.88]];
+      for (let k = 0; k < n; k++) {
+        const on = smooth((0.3 + this.advance * 1.2) * n - k) * s2 * (1 - s4), y0 = g.narrow ? (k < 2 ? g.top + g.up * spots[k][1] * 2 : g.board.y + g.board.s + (g.floor - g.board.y - g.board.s) * (spots[k][1] - 0.4)) : g.h * spots[k][1];
+        if (on < 0.02) continue;
+        const x = g.w * spots[k][0], y = y0 + Math.sin(beat * 0.6 + k * 2) * 9, r = (g.narrow ? 13 : 24) * (0.8 + 0.3 * hash(k)) * (1 + 0.1 * energy[k % 5]);
+        ctx.globalAlpha = on; ctx.fillStyle = k % 2 ? PINK : CYAN; ctx.beginPath(); ctx.arc(x, y, r, Math.PI, TAU); ctx.closePath(); ctx.fill();
+        ctx.strokeStyle = ctx.fillStyle; ctx.lineWidth = r * 0.17; ctx.lineCap = 'round';
+        for (let q = -1; q <= 1; q++) { ctx.beginPath(); ctx.moveTo(x + q * r * 0.6, y + 4); ctx.quadraticCurveTo(x + q * r * 0.6 + Math.sin(beat * 1.4 + k + q) * 8, y + r * 0.8, x + q * r * 0.55, y + r * 1.5); ctx.stroke(); }
+        ctx.lineCap = 'butt';
+      }
+      ctx.globalAlpha = 1;
+    }
+    // Hard-edged electric sea, swept in by the last act.
+    if (s4 > 0.01) {
+      const up = s4, room = g.floor - g.board.y - g.board.s, y = lerp(g.h + 50, g.narrow ? g.floor - room * 0.55 : g.h * 0.76, smooth(up * 1.3));
+      this.wave(ctx, y - energy[0] * 8, 15, 74, beat * 1.2, '#008FD6'); this.wave(ctx, y + 22, 13, 96, -beat * 1.5, CYAN); this.wave(ctx, y + 52, 11, 66, beat * 1.9, '#0A4BB8'); this.wave(ctx, y + 84, 10, 88, -beat, '#12206E');
+    }
+  }
+
+  // ---- 03 STARLIGHT OVERDRIVE: everything runs from lower left to upper right; the main shape is one star -----------
+  strip(ctx, from, to, off, w, fill) { // a parallelogram along the diagonal
+    const { g } = this, c = Math.cos(TILT), s = Math.sin(TILT), pt = (a, o) => [g.cx + c * a - s * o, g.cy + s * a + c * o];
+    ctx.fillStyle = fill; ctx.beginPath(); ctx.moveTo(...pt(from, off)); ctx.lineTo(...pt(to, off)); ctx.lineTo(...pt(to - w * 0.5, off + w)); ctx.lineTo(...pt(from, off + w)); ctx.closePath(); ctx.fill();
+  }
+
+  back_starlight(ctx) {
+    const { s, g } = this, s3 = clamp(s[3]), s4 = clamp(s[4]);
+    if (s3 < 0.01) return;
+    const L = Math.hypot(g.w, g.h) * 0.62, U = g.unit;
+    if (s4 > 0.01) { ctx.globalAlpha = s4; this.strip(ctx, -L, L, -U * 1.5, U * 0.72, '#4A1580'); this.strip(ctx, -L, L, U * 0.78, U * 0.8, '#7A1B6E'); ctx.globalAlpha = 1; }
+    [[-0.86, 0.15, '#5B2BD0'], [-0.69, 0.045, PINK], [0.6, 0.13, '#8E1F6A'], [0.75, 0.05, GOLD], [-1.15, 0.12, PLUM], [0.95, 0.14, '#3B1C9C']].forEach(([o, w, c], j) => {
+      this.strip(ctx, -L, lerp(-L, L, smooth(s3 * 1.7 - j * 0.13)), o * U, w * U, c);
     });
-    g.globalAlpha = 1;
   }
 
-  clouds(g, alpha, color) {
-    if (alpha < 0.01) return;
-    const { w, u, top } = this.v;
-    for (let b = 0; b < 2; b++) {
-      const s = u * (0.085 - b * 0.02), span = s * 1.5, y0 = top + u * (b ? 0.17 : 0.36), shift = frac(this.run * (b ? 0.16 : 0.24)) * span * 4;
-      g.fillStyle = b ? '#FFFFFF' : color; g.globalAlpha = alpha * (b ? 0.2 : 0.34); g.beginPath();
-      for (let x = -span * 5, i = 0; x < w + span * 5; x += span, i++) {
-        if (i % 4 === 3) continue; // bands of three puffs with a gap
-        const px = x + shift, py = y0 - (px - w / 2) * 0.1, r = s * [0.7, 1, 0.6][i % 4];
-        g.moveTo(px + r, py); g.arc(px, py, r, 0, TAU);
-      }
-      g.fill();
-      g.fillStyle = '#FFFFFF'; g.globalAlpha = alpha * 0.45; g.beginPath();
-      const d = Math.max(7, s * 0.24);
-      for (let x = -span; x < w + span; x += d) for (let k = 0; k < 2; k++) {
-        const px = x + (k * d) / 2 + (shift % d), py = y0 - (px - w / 2) * 0.1 + s * 0.95 + k * d * 0.6, r = d * (0.24 - k * 0.08);
-        g.moveTo(px + r, py); g.arc(px, py, r, 0, TAU);
-      }
-      g.fill();
+  star(ctx, x, y, r, waist = 0.16, squash = 1) {
+    ctx.beginPath();
+    for (let k = 0; k < 8; k++) { const a = (k / 8) * TAU, d = k % 2 ? r * waist : k % 4 ? r * squash : r; ctx[k ? 'lineTo' : 'moveTo'](x + Math.cos(a) * d, y + Math.sin(a) * d); }
+    ctx.closePath();
+  }
+
+  hero_starlight(ctx) {
+    const { s, g, energy } = this, h = this.hero(), [, s1, s2, s3, s4] = s, full = clamp(s3), burst = clamp(s4);
+    const y = g.narrow ? g.board.y - h.r * 0.12 : h.y, R = h.r * (g.narrow ? 0.98 : 1.32) * (0.96 + 0.04 * s1);
+    // The comic burst opens behind the star.
+    if (burst > 0.01) {
+      const spikes = 18, blast = (k) => {
+        ctx.beginPath();
+        for (let i = 0; i < spikes * 2; i++) { const a = (i / (spikes * 2)) * TAU + TILT / 4, d = R * k * burst * (i % 2 ? 0.8 : 1.02 + 0.16 * hash(i)); ctx[i ? 'lineTo' : 'moveTo'](h.x + Math.cos(a) * d, y + Math.sin(a) * d); }
+        ctx.closePath();
+      };
+      ctx.lineJoin = 'miter';
+      blast(1.06); ctx.fillStyle = PINK; ctx.fill(); ctx.strokeStyle = INK; ctx.lineWidth = 6; ctx.stroke();
+      blast(0.95); ctx.fillStyle = GOLD; ctx.fill(); blast(0.82); ctx.fillStyle = '#FF7A2E'; ctx.fill();
     }
-    g.globalAlpha = 1;
-  }
-
-  meteors(g, n, colors, alpha) {
-    const { w, u, top } = this.v;
-    for (let i = 0; i < n; i++) {
-      const p = frac(hash(i * 3) + this.run * (0.22 + hash(i) * 0.2)), len = u * (0.22 + hash(i * 5) * 0.2), r = Math.max(2.5, u * (0.007 + hash(i * 7) * 0.008));
-      const x = w * (hash(i * 11) * 1.4) - p * u * 1.1 + u * 0.3, y = top - len * 0.5 + p * (u * 1.05);
-      g.globalAlpha = alpha * smooth(p * 5) * smooth((1 - p) * 4); g.fillStyle = colors[i % colors.length];
-      g.beginPath(); g.moveTo(x - r * 0.7, y - r * 0.7); g.lineTo(x + len * 0.72, y - len * 0.7); g.lineTo(x + r * 0.7, y + r * 0.7); g.fill();
-      if (i % 2) { star(g, x, y, r * 2.2, 0.5, 5, p * 9); g.fill(); } else { g.beginPath(); g.arc(x, y, r * 1.5, 0, TAU); g.fill(); }
+    // The constellation: lines light up with the run.
+    const web = clamp(s2) * (1 - 0.7 * s3) + 0.35 * clamp(s1) * (1 - clamp(s2));
+    if (web > 0.02) {
+      const nodes = g.narrow ? [[0.06, 0.2], [0.2, 0.09], [0.33, 0.18], [0.5, 0.1], [0.68, 0.17], [0.82, 0.08], [0.95, 0.2]].map(([a, b]) => [a * g.w, g.top + b * 4 * g.up])
+        : [[0.03, 0.86], [0.1, 0.66], [0.19, 0.76], [0.06, 0.44], [0.17, 0.3], [0.09, 0.12], [0.83, 0.88], [0.93, 0.7], [0.82, 0.52], [0.96, 0.4], [0.85, 0.22], [0.95, 0.09]].map(([a, b]) => [a * g.w, b * g.h]);
+      const lit = Math.max(1, this.chains + Math.floor(this.advance * nodes.length)); ctx.lineWidth = 2.5;
+      nodes.forEach(([x, yy], k) => {
+        const next = nodes[k + 1], on = k < lit;
+        if (next && (g.narrow || k !== 5)) { ctx.globalAlpha = web * (on ? 0.95 : 0.25); ctx.strokeStyle = on ? GOLD : '#8E5BFF'; ctx.beginPath(); ctx.moveTo(x, yy); ctx.lineTo(...next); ctx.stroke(); }
+        ctx.globalAlpha = web * (on ? 1 : 0.4); ctx.fillStyle = on ? '#FFFFFF' : '#8E5BFF'; this.star(ctx, x, yy, (g.narrow ? 7 : 13) * (on ? 1 : 0.7)); ctx.fill();
+      });
+      ctx.globalAlpha = 1;
     }
-    g.globalAlpha = 1;
-  }
-
-  vinyl(g, x, y, r, alpha, beat) {
-    const [c1, c2, c3] = this.colors, k = r * (0.3 + 0.7 * outBack(clamp(alpha)));
-    g.save(); g.translate(x, y); g.globalAlpha = Math.min(1, alpha * 1.4);
-    g.fillStyle = INK; g.beginPath(); g.arc(0, 0, k, 0, TAU); g.fill();
-    g.lineWidth = k * 0.012; g.strokeStyle = 'rgba(255,255,255,.2)'; g.beginPath();
-    for (let i = 0; i < 6; i++) { const q = k * (0.45 + i * 0.075); g.moveTo(q, 0); g.arc(0, 0, q, 0, TAU); } g.stroke();
-    g.fillStyle = 'rgba(255,255,255,.14)'; // fixed shine on the grooves
-    for (const a of [-0.9, -0.9 + Math.PI]) { g.beginPath(); g.moveTo(0, 0); g.arc(0, 0, k * 0.92, a, a + 0.42); g.fill(); }
-    g.rotate(this.run * 1.1);
-    g.lineWidth = k * 0.045;
-    for (let i = 0; i < 24; i++) { g.strokeStyle = [c1, c2, c3][i % 3]; g.beginPath(); g.arc(0, 0, k * 0.955, (i / 24) * TAU, (i / 24) * TAU + 0.17); g.stroke(); }
-    g.fillStyle = c2; g.beginPath(); g.arc(0, 0, k * 0.36, 0, TAU); g.fill();
-    g.fillStyle = c1; star(g, 0, 0, k * 0.34, 0.55, 8, 0); g.fill();
-    g.restore(); g.globalAlpha = 1;
-  }
-
-  // Flat bursts on every second beat. Position and size follow from the beat number alone.
-  fireworks(g, f, colors) {
-    const { w, u, top } = this.v, now = f.beat / 2;
-    for (let i = 0; i < 3; i++) {
-      const id = Math.floor(now) - i, p = (now - id) / 2.2;
-      if (id < 0 || p >= 1) continue;
-      for (let q = 0; q < 2; q++) {
-        const n = id * 2 + q, x = w * (0.06 + frac(hash(n) * 0.9 + q * 0.5) * 0.88), y = top + u * (0.1 + hash(n + 9) * 0.38), r = u * (0.1 + hash(n + 5) * 0.09) * outCubic(p);
-        g.globalAlpha = f.four * (1 - p ** 3); g.strokeStyle = colors[n % colors.length]; g.fillStyle = g.strokeStyle; g.lineWidth = Math.max(1.5, u * 0.009 * (1 - p)); g.lineCap = 'round';
-        g.beginPath(); for (let k = 0; k < 12; k++) { const a = (k / 12) * TAU + n, inner = r * smooth(p); g.moveTo(x + Math.cos(a) * inner, y + Math.sin(a) * inner); g.lineTo(x + Math.cos(a) * r, y + Math.sin(a) * r); } g.stroke();
-        star(g, x, y, u * 0.035 * (1 - p), 0.45, 5, p * 3); g.fill();
-      }
+    // The golden orbit.
+    const ring = clamp(s3) * (1 - 0.45 * clamp(s4));
+    if (ring > 0.01) {
+      const A = g.unit * (g.narrow ? 0.62 : 0.98), B = g.unit * (g.narrow ? 0.34 : 0.5), oy = g.narrow ? g.board.y - 10 : g.cy;
+      for (const [w, c] of [[17, INK], [9, GOLD]]) { ctx.globalAlpha = ring; ctx.strokeStyle = c; ctx.lineWidth = w; ctx.beginPath(); ctx.ellipse(g.cx, oy, A, B, TILT, -2.2, -2.2 + TAU * clamp(s3)); ctx.stroke(); }
+      const a = this.advance * TAU, ex = Math.cos(a) * A, ey = Math.sin(a) * B, c = Math.cos(TILT), sn = Math.sin(TILT);
+      ctx.globalAlpha = 1; ctx.fillStyle = '#FFFFFF'; ctx.strokeStyle = INK; ctx.lineWidth = 4; ctx.beginPath(); ctx.arc(g.cx + ex * c - ey * sn, oy + ex * sn + ey * c, g.narrow ? 7 : 14, 0, TAU); ctx.fill(); ctx.stroke();
     }
-    g.globalAlpha = 1;
+    // The star itself.
+    this.star(ctx, h.x, y, R, 0.2, 0.86);
+    const fill = clamp(s2 * 0.5 + s3 * 0.6);
+    if (fill > 0.01) { ctx.globalAlpha = fill; ctx.fillStyle = mix('#5B2BD0', GOLD, full); ctx.fill(); ctx.globalAlpha = 1; }
+    ctx.lineJoin = 'miter'; ctx.globalAlpha = lerp(0.55, 1, clamp(s1)); ctx.strokeStyle = mix(GOLD, INK, full); ctx.lineWidth = lerp(3, 7, full); ctx.stroke(); ctx.globalAlpha = 1;
   }
 
-  scan(g, f, color) {
-    const { w, u, top } = this.v, x = frac(f.beat / 8) * w * 1.3 - w * 0.15, lean = u * 0.2;
-    g.fillStyle = color;
-    for (const [o, th, a] of [[0, 3, 0.9], [-u * 0.05, u * 0.045, 0.25], [-u * 0.13, u * 0.07, 0.1]]) {
-      g.globalAlpha = f.three * a * (1 - f.four * 0.5); g.beginPath(); g.moveTo(x + o + lean, top - 20); g.lineTo(x + o + lean + th, top - 20); g.lineTo(x + o + th, top + u); g.lineTo(x + o, top + u); g.fill();
-    }
-    g.globalAlpha = 1;
-  }
-
-  ridge(g, fill, near, f, rim) {
-    const { w, horizon } = this.v, p = this.ridges[near], smoothLine = this.track.id === 'cyber';
-    const path = () => { g.beginPath(); p.forEach(([x, y], i) => { if (!i) g.moveTo(-5, y); else if (smoothLine) { const [a, b] = p[i - 1]; g.quadraticCurveTo(a, b, (a + x) / 2, (b + y) / 2); } else g.lineTo(x, y); }); };
-    path(); g.lineTo(w + 40, horizon + 1); g.lineTo(-5, horizon + 1); g.fillStyle = fill; g.fill();
-    path(); g.strokeStyle = rim; g.globalAlpha = 0.25 + f.two * 0.35 + this.glow * 0.4; g.lineWidth = 1.5 + this.glow * 2; g.stroke(); g.globalAlpha = 1;
-  }
-
-  // The ground: a few quiet lines at first, a runway at full speed from act III on.
-  lanes(g, f, line, side, fibre = false) {
-    const { w, h, horizon, ground, cx } = this.v, k = 0.1 + f.two * 0.14 + f.three * 0.5 - f.four * 0.12;
-    g.strokeStyle = side; g.lineWidth = 1.6; g.globalAlpha = k; g.beginPath();
-    for (let i = -12; i <= 12; i++) { g.moveTo(cx + i * w * 0.035, horizon); g.lineTo(cx + i * w * 0.26, h); }
-    g.stroke();
-    g.strokeStyle = line;
-    for (let i = 0; i < 9; i++) {
-      const z = frac(i / 9 + this.run * 0.42), y = horizon + ground * z ** 2.4;
-      g.globalAlpha = k * smooth(z * 5); g.lineWidth = 1 + z * 3; g.beginPath(); g.moveTo(0, y); g.lineTo(w, y); g.stroke();
-    }
-    if (fibre && f.three > 0.01) { // pulses racing along the fibres
-      g.lineCap = 'round';
-      for (let i = -12; i <= 12; i += 2) {
-        const z = frac(hash(i + 20) + this.run * 0.6) ** 2, e = Math.min(1, z + 0.1 + z * 0.1), at = (q) => [cx + i * w * lerp(0.035, 0.26, q), horizon + ground * q];
-        g.globalAlpha = f.three * 0.9; g.strokeStyle = i % 4 ? line : '#FFFFFF'; g.lineWidth = 2 + z * 5; g.beginPath(); g.moveTo(...at(z)); g.lineTo(...at(e)); g.stroke();
-      }
-      g.lineCap = 'butt';
-    }
-    g.globalAlpha = 1;
-  }
-
-  // Resonating sea surface of the cyber finale.
-  swell(g, f, colors) {
-    const { w, horizon, u } = this.v, step = Math.max(10, w / 60);
-    colors.forEach((color, i) => {
-      g.globalAlpha = f.four * (0.5 - i * 0.08); g.fillStyle = color; g.beginPath(); g.moveTo(-step, horizon + u * 0.03);
-      for (let x = -step; x <= w + step; x += step) g.lineTo(x, horizon - u * (0.015 + i * 0.014) - Math.sin(x / u * (5 - i) + this.run * (3 + i) * (i % 2 ? -1 : 1)) * u * 0.022 * (1 + f.pulse));
-      g.lineTo(w + step, horizon + u * 0.03); g.fill();
+  front_starlight(ctx) {
+    // Flat jagged ridge on the floor. It stands still: this track keeps only two moving layers round the big board.
+    const { s, g } = this, up = clamp(s[2]); if (up < 0.01) return;
+    const n = g.narrow ? 9 : 22, tall = g.narrow ? Math.max(20, (g.floor - g.board.y - g.board.s) * 0.55) : g.h * 0.15;
+    [['#2A1257', 1, 0], [mix(PLUM, '#A01E6E', clamp(s[3])), 0.62, 7]].forEach(([c, k, o]) => {
+      ctx.fillStyle = c; ctx.beginPath(); ctx.moveTo(0, g.h); ctx.lineTo(0, g.floor);
+      for (let i = 0; i <= n; i++) { const x = (i / n) * g.w, h = tall * k * up * (0.4 + 0.8 * hash(i + 80 + o)); ctx.lineTo(x, g.floor - h); ctx.lineTo(x + (g.w / n) * 0.3, g.floor - h * 0.35); }
+      ctx.lineTo(g.w, g.h); ctx.closePath(); ctx.fill();
     });
-    g.globalAlpha = 1;
   }
 
-  // The running spectrum, drawn as a thin wave along the horizon.
-  soundLine(g, f, color) {
-    const { w, horizon, u } = this.v, n = 48;
-    g.beginPath();
-    for (let i = 0; i <= n; i++) { const v = clamp(f.spectrum[Math.abs(24 - i) % 24] || 0); g.lineTo((i / n) * w, horizon - v * u * 0.13 * (i % 2 ? 1 : -0.5)); }
-    g.lineJoin = 'round'; g.strokeStyle = color; g.globalAlpha = 0.3; g.lineWidth = 7; g.stroke(); g.globalAlpha = 0.95; g.lineWidth = 2; g.stroke(); g.globalAlpha = 1;
-  }
-
-  drawPops(g, t) {
-    const { horizon, u } = this.v, id = this.track.id;
-    for (const p of this.pops) {
-      const k = (t - p.t) / 1050; if (k < 0) continue;
-      const y = horizon - p.rise * outBack(clamp(k * 1.5)), s = p.r * outBack(clamp(k * 3)) * (1 - smooth((k - 0.7) / 0.3));
-      if (s < 0.5) continue;
-      g.globalAlpha = 0.8; g.strokeStyle = p.color; g.lineWidth = Math.max(1.5, s * 0.14); g.beginPath(); g.arc(p.x, y, s * (1.3 + k * 0.7), 0, TAU); g.stroke();
-      g.globalAlpha = 1; g.fillStyle = p.color;
-      if (id === 'cyber') { g.beginPath(); g.arc(p.x, y, s * 0.6, 0, TAU); g.fill(); g.fillStyle = 'rgba(255,255,255,.8)'; g.beginPath(); g.arc(p.x - s * 0.2, y - s * 0.22, s * 0.16, 0, TAU); g.fill(); }
-      else { star(g, p.x, y, s, id === 'starlight' ? 0.3 : 0.52, id === 'starlight' ? 4 : 5, -Math.PI / 2 + p.spin * 2 + k * 2); g.fill(); }
+  // ---- The runway: lanes that meet behind the middle of the board --------------------------------------------------
+  runway(ctx) {
+    const { g, motion: beat, track } = this, on = clamp(this.s[4]), vx = g.cx, vy = g.narrow ? g.board.y + g.board.s * 0.7 : g.cy, y1 = g.h + 4, deep = y1 - vy;
+    const from = g.board.y + g.board.s, wide = (g.narrow ? 0.62 : 0.4) * g.w * on, lanes = 6;
+    const tones = track.id === 'candy' ? ['#6A1A86', '#FF5A8A'] : track.id === 'cyber' ? ['#1B1470', '#4322A8'] : ['#33156E', '#6B2FD6'];
+    const at = (u, y) => vx + u * wide * ((y - vy) / deep) * 1.6;
+    for (let k = 0; k < lanes; k++) {
+      const a = (k / lanes) * 2 - 1, b = ((k + 1) / lanes) * 2 - 1;
+      ctx.fillStyle = tones[k % 2]; ctx.globalAlpha = on;
+      ctx.beginPath(); ctx.moveTo(at(a, from - 20), from - 20); ctx.lineTo(at(b, from - 20), from - 20); ctx.lineTo(at(b, y1), y1); ctx.lineTo(at(a, y1), y1); ctx.closePath(); ctx.fill();
     }
-    g.globalAlpha = 1;
+    // Bars run towards the player, one a beat. Track 3 keeps them still.
+    ctx.fillStyle = LEMON;
+    const move = track.id === 'starlight' ? 0.4 : frac(beat);
+    for (let k = 0; k < 5; k++) {
+      const z = (k + move) / 5, y = from - 10 + (y1 - from + 10) * z * z, t = 1.5 + 6 * z;
+      ctx.globalAlpha = on * 0.85 * Math.min(1, z * 3); ctx.beginPath(); ctx.moveTo(at(-1, y), y); ctx.lineTo(at(1, y), y); ctx.lineTo(at(1, y + t), y + t); ctx.lineTo(at(-1, y + t), y + t); ctx.closePath(); ctx.fill();
+    }
+    ctx.globalAlpha = 1;
   }
 }

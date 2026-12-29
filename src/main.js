@@ -2,26 +2,30 @@ import { TRACKS, Game, isOnBeat, deduce } from './engine.js';
 import { AudioEngine } from './audio.js';
 import { BoardView } from './board.js';
 import { Stage } from './stage.js';
-import { actAt } from './world.js';
-import { SlimeCharacter as Character } from './character_slime.js'; // the one line to change for a new character
+import { Conductor, Breath, BAR } from './acts.js';
+import { Contour } from './contour.js';
+import { printCover } from './cover.js';
+import { clamp, smooth } from './gfx.js';
 import { STRINGS } from './i18n.js';
-import { Spring } from './spring.js';
 import { ACTIONS, DEFAULT_KEYS, MOUSE, actionOf, bind, cleanKeys, cleanMouse, keyLabel, keyOf, refuse } from './keys.js';
 
 const $ = (id) => document.getElementById(id);
 const app = $('app'), canvas = $('board'), area = $('area');
 const params = new URLSearchParams(location.search);
 const KEY = 'neon-beat-sweeper';
-const RAINBOW = ['#FF8AC4', '#FFE66B', '#7CF7C4', '#7ED9FF', '#C4A2FF'];
+const FEVER_BEATS = 8 * BAR;
 
 // Storage can be blocked inside an iframe, so the game never depends on it.
 const save = { best: {}, lang: /^zh/i.test(navigator.language) ? 'zh' : 'en', volume: 1, muted: false, calm: matchMedia('(prefers-reduced-motion: reduce)').matches, track: 0 };
 try { Object.assign(save, JSON.parse(localStorage.getItem(KEY) || '{}')); } catch { /* private mode */ }
+if (!['zh', 'en'].includes(save.lang)) save.lang = 'en';
+if (!save.best || typeof save.best !== 'object' || Array.isArray(save.best)) save.best = {};
+save.volume = Number.isFinite(save.volume) ? clamp(save.volume) : 1;
+if (!Number.isInteger(save.track)) save.track = 0;
 save.mouse = cleanMouse(save.mouse);
 save.keys = cleanKeys(save.keys);
 const store = () => { try { localStorage.setItem(KEY, JSON.stringify(save)); } catch { /* private mode */ } };
 
-const character = await Character.load();
 await Promise.race([
   Promise.all([document.fonts.load('italic 900 20px "NBS Kanit"'), document.fonts.load('600 14px "NBS Kanit"'), document.fonts.load('16px "NBS Display CN"', '节')]),
   new Promise((ok) => setTimeout(ok, 2500)),
@@ -29,12 +33,11 @@ await Promise.race([
 
 const audio = new AudioEngine();
 const board = new BoardView(canvas);
-const stage = new Stage($('back'), $('fx'), character);
-
-let game, track, mode = 'sweep', touch = null, last = performance.now(), feverUntil = 0, shownScore = 0, resultTimer = 0, feverOn = false, second = -1, pulseOn = false, shoutEnd = 0, shoutWeight = 0, strikes = 0;
-// The act on stage, the acts already announced this run, and the magnified view for small screens.
-let recording = null; // the action waiting for its new key
-let actNow = -1, seen = new Set(), zoom = 1, pan = { x: 0, y: 0 };
+const stage = new Stage($('back'), $('fx'));
+const conductor = new Conductor(), breath = new Breath(), contour = new Contour();
+let game, track, mode = 'sweep', touch = null, last = performance.now(), feverUntil = 0;
+let shownScore = 0, roll = null, second = -1, previous = null, bow = null;
+let trail = [], cuts = [], recording = null, zoom = 1, pan = { x: 0, y: 0 };
 const HOLD = 260, SLIP = 10, ZOOM = 1.5;
 // The two phone layouts; styles.css uses the same two queries. "side" is a phone held on its side.
 const phone = matchMedia('(max-width: 899px), (orientation: landscape) and (max-height: 519px)');
@@ -90,7 +93,8 @@ function applySettings() {
   $('motion').classList.toggle('is-off', save.calm);
   $('motion').setAttribute('aria-pressed', String(save.calm));
   $('motion').title = save.calm ? t.motionOff : t.motionOn;
-  $('motion').setAttribute('aria-label', t.motionOn);
+  $('motion').setAttribute('aria-label', $('motion').title);
+  $('motion').querySelector('.tool-label').textContent = $('motion').title;
   document.documentElement.classList.toggle('calm', save.calm);
   board.reduced = stage.reduced = save.calm;
   audio.setVolume(save.volume, save.muted);
@@ -147,9 +151,9 @@ let wiping = 0;
 function change(index = TRACKS.indexOf(track)) {
   clearTimeout(wiping);
   const go = () => { wiping = 0; newGame(index); canvas.focus({ preventScroll: true }); };
-  if (save.calm) { go(); return; }
   const curtain = $('wipe');
   for (const a of curtain.getAnimations()) a.cancel();
+  if (save.calm) { go(); return; }
   curtain.animate({ translate: ['-101% 0', '0 0'] }, { duration: COVER, easing: 'cubic-bezier(.3, 0, .6, 1)', fill: 'forwards' });
   // The far side only opens after the new board has been drawn, however long that took.
   wiping = setTimeout(() => { go(); requestAnimationFrame(() => requestAnimationFrame(() => {
@@ -158,56 +162,55 @@ function change(index = TRACKS.indexOf(track)) {
     curtain.getAnimations()[0].cancel();
   })); }, COVER);
 }
-function newGame(index = TRACKS.indexOf(track)) {
-  const changed = track !== TRACKS[index];
+function newGame(index) {
+  endTouch(); openDeck(false); setMode('sweep');
   track = TRACKS[index];
-  clearTimeout(resultTimer);
   game = new Game(track, params.has('qa') && params.has('seed') ? Number(params.get('seed')) : undefined);
-  shownScore = 0; roll = null; filling = false; barSpring.set(0); feverUntil = shoutEnd = 0; second = -1; endTouch();
-  $('result').hidden = $('broken').hidden = true;
+  shownScore = feverUntil = 0; roll = previous = bow = null; second = -1;
+  trail = []; cuts = []; zoom = 1; pan = { x: 0, y: 0 };
+  $('result').hidden = $('broken').hidden = $('showCover').hidden = true;
+  $('scan').hidden = false;
   $('hint').classList.remove('gone');
-  stage.clearEffects(); stage.world.reset(); character.reset(performance.now()); strikes = 0;
-  actNow = -1; seen.clear(); zoom = 1;
-  audio.stop(); audio.setTrack(track); audio.setProgress(0, false);
-  board.reset(game);
-  if (changed) {
-    save.track = index; store();
-    stage.setTrack(track);
-    track.colors.forEach((c, i) => document.documentElement.style.setProperty(`--c${i + 1}`, c));
-    for (const b of $('tracks').children) b.setAttribute('aria-pressed', String(b.dataset.track === track.id));
-    $('pickNo').textContent = `0${index + 1}`;
-    $('pickName').innerHTML = `${track.name.length > 12 ? track.name.split(' ')[0] : track.name}<i>${track.cols}×${track.rows}</i>`;
-  }
-  if (track.id === 'starlight') document.documentElement.style.setProperty('--c3', '#C9B3FF'); // lighter violet, for text contrast
+  app.classList.remove('lost', 'ending');
+  app.inert = false; area.style.removeProperty('scale');
+  conductor.reset(); breath.reset(); contour.reset();
+  stage.setTrack(track); audio.stop(); audio.setTrack(track);
+  board.reset(game); board.setAct(0);
+  save.track = index; store();
+  track.colors.forEach((c, i) => document.documentElement.style.setProperty(`--c${i + 1}`, c));
+  if (track.id === 'starlight') document.documentElement.style.setProperty('--c3', '#C9B3FF');
+  for (const b of $('tracks').children) b.setAttribute('aria-pressed', String(b.dataset.track === track.id));
+  $('pickNo').textContent = track.no;
+  $('pickName').innerHTML = `${track.name.length > 12 ? track.name.split(' ')[0] : track.name}<i>${track.cols}×${track.rows}</i>`;
   $('best').textContent = (save.best[track.id]?.score || 0).toLocaleString('en-US');
+  $('score').textContent = '0'; $('score').classList.remove('wide');
   layout(); refresh(); showLayers();
 }
+
 function layout() {
   if (!game) return;
-  app.style.transform = '';
-  const small = phone.matches;
-  // A phone has one slim bar on top and one thumb row; everything else floats over the stage.
-  const seat = (el, parent, before = null) => { if (el.parentElement !== parent) parent.insertBefore(el, before); };
-  const thumb = $('modes').parentElement;
-  seat($('scan'), small ? thumb : $('fever'), small ? $('retry') : null);
-  seat($('layers'), small ? $('fever') : $('hud'), small ? null : $('zoom'));
-  seat($('mineStat'), small ? $('pick').parentElement : $('hud'), small ? $('lang').parentElement : $('layers'));
-  seat($('timeStat'), small ? $('pick').parentElement : $('hud'), small ? $('lang').parentElement : $('zoom'));
+  const small = phone.matches, tall = small && !side.matches, bar = $('pick').parentElement;
+  const seat = (el, parent, before) => { if (el.parentElement !== parent) parent.insertBefore(el, before || null); };
+  seat($('mineStat'), tall ? bar : $('hud'), tall ? $('lang').parentElement : $('arrangement'));
+  seat($('timeStat'), tall ? bar : $('hud'), tall ? $('lang').parentElement : $('zoom'));
   for (const id of ['motion', 'bindsOpen']) seat($(id), small ? $('deck') : $('lang').parentElement, small ? null : $('help'));
   if (!small) openDeck(false);
-  const w = area.clientWidth, h = area.clientHeight;
-  const size = Math.floor(Math.max(200, Math.min(w, h * track.cols / track.rows)));
-  const canZoom = small && size / track.cols < 30;
+  const size = Math.max(90, Math.min(area.clientWidth, area.clientHeight));
+  const canZoom = small && size / track.cols < 30 && game.live;
   if (!canZoom) zoom = 1;
   $('zoom').hidden = !canZoom;
-  seat($('zoom'), small ? $('stage') : $('hud'));
   $('zoom').setAttribute('aria-pressed', String(zoom > 1));
   $('zoomText').textContent = zoom > 1 ? '1.5×' : '1×';
   area.classList.toggle('zoomed', zoom > 1);
-  document.documentElement.style.setProperty('--board-w', `${size}px`);
   board.layout(Math.floor(size * zoom));
   movePan(0, 0);
-  placeStage();
+  const r = (zoom > 1 ? area : canvas).getBoundingClientRect();
+  const cell = zoom > 1 ? (r.width - 14) / track.cols : board.cell / board.dpr;
+  const top = tall ? bar.getBoundingClientRect().bottom : side.matches ? 0 : bar.getBoundingClientRect().bottom + 10;
+  const floor = small && !side.matches ? $('modes').getBoundingClientRect().top : innerHeight;
+  stage.layout({ w: innerWidth, h: innerHeight, board: { x: r.x, y: r.y, s: r.width },
+    cell, pad: board.pad / board.dpr, narrow: tall, top, floor });
+  if (bow) bow.mines.forEach(m => Object.assign(m, board.centre(m.i)));
 }
 function movePan(dx, dy) {
   if (zoom === 1) { canvas.style.transform = ''; return; }
@@ -222,114 +225,119 @@ function toggleZoom() {
   pan = { x: (canvas.offsetWidth - area.clientWidth) / 2, y: (canvas.offsetHeight - area.clientHeight) / 2 };
   movePan(0, 0);
 }
-function placeStage() {
-  const s = $('slot').getBoundingClientRect(), p = $('stage').getBoundingClientRect(), small = phone.matches;
-  stage.titleAt = { x: p.x, y: s.y + (small ? 62 : 10) };
-  stage.layout({ w: innerWidth, h: innerHeight, slot: { x: s.x, y: s.y, w: s.width, h: s.height }, wide: !small || side.matches, hero: small && !side.matches, edge: p.right });
-}
-// Clearing the board carries the world from act to act; each new act is named once per run.
-// FEVER only gives a glimpse of the finale: a held charge must not skip the acts in between.
-function followAct(now) {
-  stage.world.setProgress(game.progress, game.state === 'won' || (game.state === 'playing' && now < feverUntil));
-  if (game.state !== 'playing' && game.state !== 'won') return;
-  const next = actAt(game.progress, game.state === 'won');
-  if (next === actNow) return;
-  const first = actNow < 0;
-  actNow = next;
-  if (seen.has(next)) return;
-  seen.add(next);
-  stage.actTitle(now, next, T().acts[track.id][next], T().actNo[next]);
-  if (!first && game.state === 'playing') audio.transition();
+
+function followAct(beat) {
+  const change = conductor.update(game, beat);
+  if (change?.plan) {
+    audio.setAct(change.plan.act, change.plan.beat);
+    audio.transition(change.plan.beat);
+  } else if (change?.land) {
+    stage.world.setAct(change.land, change.beat);
+    board.setAct(change.land);
+    showLayers();
+  }
 }
 function act(kind, i, onBeat) {
-  if (i < 0 || !game.live) return;
+  if (i < 0 || i >= game.size || !game.live || wiping) return;
   const fresh = game.state === 'ready';
   const event = kind === 'lock' && !game.open[i] ? game.lock(i) : game.sweep(i, !fresh && onBeat);
   if (event.type === 'none') return;
-  if (fresh && event.type === 'open') { audio.start(); $('hint').classList.add('gone'); }
+  if (fresh && event.type === 'open') { audio.start(); stage.lastBar = -1; followAct(0); $('hint').classList.add('gone'); }
   handle(event, performance.now());
 }
+
 function scan() {
-  if (!game.fever || game.state !== 'playing') return;
+  if (!game.fever || game.state !== 'playing' || wiping) return;
   audio.laser();
-  const t = performance.now();
-  feverUntil = Math.max(feverUntil, t + beatMs() * 8); // the light show outlives the charge by two bars
-  handle(game.scan(), t);
+  handle(game.scan(), performance.now());
+}
+function release(p, now, beat) {
+  if (beat >= feverUntil) { stage.fever(now, p.x, p.y); audio.riser(); }
+  const { x, y, s } = stage.g.board;
+  const border = Math.max(0, Math.min(p.x - x, x + s - p.x, p.y - y, y + s - p.y));
+  board.circle(now + border / stage.field.speed, beatMs() * BAR);
+  feverUntil = beat + FEVER_BEATS;
 }
 function handle(event, t) {
   board.play(event, t);
-  const { heart, slot, hero } = stage, big = hero ? 25 : stage.wide ? Math.min(58, 26 + slot.h * 0.09) : Math.min(31, 16 + slot.h * 0.08);
-  // One headline at a time; a bigger moment is never covered by a smaller one. On phones it runs across her chest, below the face.
-  const shout = (text, { weight = 1, ...options } = {}) => {
-    if (t < shoutEnd && weight < shoutWeight) return;
-    shoutWeight = weight; shoutEnd = t + (options.life || 820);
-    stage.callout(t, text, { key: 'shout', x: heart.x, y: slot.y + slot.h * (hero ? 0.85 : 0.66), size: big, ...(hero && { rise: 8, tilt: -0.05 }), ...options });
-  };
-  if (event.type === 'open') {
-    const n = event.cells.length;
-    if (!event.scan) {
-      audio.sweep(n, event.onBeat);
-      if (event.onBeat) {
-        const p = board.centre(event.origin);
-        stage.callout(t, 'ON BEAT +50', { x: p.x, y: p.y - board.cell / board.dpr * 0.95, size: 15, life: 560, rise: 16, tilt: -0.05, key: 'beat', plate: true });
-      }
-    }
-    if (!event.win && !event.feverStart) {
-      if (n >= 14) shout('PERFECT!', { size: big * 1.15, weight: 2 });
-      else if (n >= 5) shout('GREAT!');
-      else if (event.combo && event.combo % 8 === 0 && !event.scan) shout(`CHAIN ×${event.combo}!`);
-    }
-    const side = event.scan ? 0 : strikes++ % 2; // left and right take turns
-    if (n >= 5) {
-      if (!event.scan) character.trigger('COMBO_SMASH', t, { power: Math.min(1, n / 24), side, to: board.centre(event.origin) });
-      stage.burst(t, heart.x, heart.y, Math.min(34, 10 + n), 420, undefined, true);
-      stage.ring(t, heart.x, heart.y, slot.h * 0.55, track.colors[1], 620, true); stage.ring(t + 90, heart.x, heart.y, slot.h * 0.7, track.colors[2], 620, true);
-      stage.rim(t, 0.35 + 0.4 * Math.min(1, n / 24));
-      if (!event.win) feedFever(t, event.cells);
-    } else if (!event.scan) character.trigger(side ? 'STRIKE_RIGHT' : 'STRIKE_LEFT', t);
-    if (!event.scan) stage.arc(t, board.centre(event.origin), Math.min(1, n / 24));
-    if (event.feverStart) {
-      audio.riser(); character.trigger('FEVER_DANCE', t);
-      feverUntil = t + beatMs() * 16;
-      stage.burst(t, heart.x, heart.y, 60, 620, RAINBOW, true); stage.ring(t, heart.x, heart.y, slot.h * 0.9, '#FFFFFF', 800, true);
-      shout('FEVER MODE!!', { size: big * 1.1, life: 1500, weight: 3 });
-    }
-  } else if (event.type === 'lock') { audio.lock(true); character.trigger('FLAG_WINK', t, { to: board.centre(event.i) }); } else if (event.type === 'unlock') audio.lock(false);
-  if (event.type === 'scan') { const p = board.centre(event.i); setTimeout(() => { stage.ring(performance.now(), p.x, p.y, 70, '#FFFFFF', 520); audio.lock(true); }, 420); }
-  if (event.type === 'scan' || event.scan) { { const r = canvas.getBoundingClientRect(); character.trigger('FEVER_SCAN_ULT', t, { area: { x: r.x, y: r.y, w: r.width, h: r.height } }); } shout('LOCK ON!', { weight: 3 }); }
+  if (event.type === 'hint') return;
+  const i = event.origin ?? event.i, p = board.centre(i), beat = audio.getBeat();
   if (event.type === 'miss') {
-    const p = board.centre(event.i);
-    stage.calls.length = 0; stage.title = null; // nothing cheers over a broken beat
-    audio.miss(); character.trigger('MISS_RECOIL', t); stage.shake(16, t); stage.shatter(t, p.x, p.y);
-    $('broken').hidden = false;
+    stage.miss(t, p.x, p.y); audio.miss();
+    $('broken').hidden = false; app.classList.add('lost');
     announce(T().missed);
+    if (zoom > 1) layout();
+  } else {
+    const wake = breath.move(beat);
+    if (wake) audio.setHush(0, wake);
+    if (event.type === 'open') {
+      const n = event.cells.length;
+      if (!event.scan && !event.win) audio.sweep(n, event.onBeat, n > 1 && event.cells.some(c => game.number[c.i] === 0));
+      if (event.first) stage.first(t, p.x, p.y, event.cells);
+      else stage.open(t, p.x, p.y, n);
+      if (!event.win && previous && event.combo >= 6 && !event.scan) stage.band(t, previous, p, beatMs() / 2);
+      previous = p;
+      trail.push({ i, kind: 'open', n });
+      if (!event.win && (event.first || game.advance >= cuts.length / 4)) cuts.push(contour.of(game));
+    } else {
+      const on = event.type !== 'unlock';
+      audio.lock(on); stage.flag(t, p.x, p.y, on);
+      if (on) trail.push({ i, kind: 'lock' });
+    }
+    if (event.win) finish(event);
+    else if (event.feverStart || event.type === 'scan' || event.scan) release(p, t, beat);
   }
-  if (event.win) {
-    audio.win(); character.trigger('VICTORY_ENCORE', t); stage.confetti(t);
-    shout('STAGE CLEAR!', { life: 1500, size: big * 1.05, weight: 4 });
-    const old = save.best[track.id]?.score || 0;
-    game.newBest = game.score > old;
-    if (game.newBest) { save.best[track.id] = { score: game.score, rank: game.result.rank, time: Math.round(game.elapsed) }; store(); }
-    game.best = Math.max(old, game.score);
-    $('best').textContent = game.best.toLocaleString('en-US');
-    resultTimer = setTimeout(() => { fillResult(); $('result').hidden = false; $('next').focus({ preventScroll: true }); }, 1500);
+  refresh();
+}
+
+// Print a record of this actual run: opening contours, played notes and the final mine constellation.
+function finish(event) {
+  const old = save.best[track.id]?.score || 0;
+  game.newBest = game.score > old;
+  if (game.newBest) { save.best[track.id] = { score: game.score, rank: game.result.rank, time: Math.round(game.elapsed) }; store(); }
+  game.best = Math.max(old, game.score);
+  $('best').textContent = game.best.toLocaleString('en-US');
+  const order = Array.from(game.flag.keys()).filter(i => game.flag[i]);
+  const distance = i => Math.hypot(i % game.cols - event.origin % game.cols, Math.floor(i / game.cols) - Math.floor(event.origin / game.cols));
+  order.sort((a, b) => distance(a) - distance(b));
+  if (zoom > 1) layout();
+  const { from, gap } = audio.win(order.length);
+  const mines = order.map(i => ({ i, ...board.centre(i) }));
+  bow = { from, gap, mines, rung: 0 };
+  stage.bow(from, gap, mines, [...cuts, contour.of(game)]);
+  app.classList.add('ending');
+  announce(T().cleared);
+}
+function finale(beat, now) {
+  const age = beat - bow.from;
+  while (bow.rung < bow.mines.length && age >= BAR + bow.rung * bow.gap) {
+    board.bloom(bow.mines[bow.rung++].i, now);
   }
-  // Every move is answered by the world behind it, starting from the tile that was touched.
-  const n = event.cells?.length || 0;
-  const kind = event.win ? 'win' : event.type === 'miss' ? 'miss' : event.type === 'scan' || event.scan ? 'scan' : event.type === 'lock' ? 'lock' : event.type === 'open' ? (n >= 5 ? 'chain' : 'open') : '';
-  if (kind) {
-    const p = board.centre(event.origin ?? event.i);
-    stage.react(kind, t, { x: p.x, y: p.y, power: Math.min(1, n / 24) });
-  }
-  audio.setProgress(game.progress, game.fever);
-  refresh(); showLayers();
+  if (age >= 8 && !bow.printed) { fillResult(); bow.printed = true; }
+  if (age < 12) return;
+  const k = smooth((age - 12) / BAR);
+  if (!save.calm) area.style.scale = 1 - 0.4 * k;
+  if ($('result').hidden) showCover();
+  $('result').style.opacity = save.calm ? 1 : smooth((age - 12.8) / 2.6);
+  if (age >= 16) { bow = null; stage.finale = null; }
+}
+function showCover() {
+  $('result').hidden = false; $('result').style.opacity = '1';
+  app.inert = true;
+  $('next').focus({ preventScroll: true });
+}
+function review() {
+  bow = stage.finale = null;
+  stage.rings.length = 0; stage.marks.length = 0; stage.field.clear();
+  $('result').hidden = $('scan').hidden = true;
+  $('showCover').hidden = false; app.inert = false;
+  app.classList.remove('ending'); area.style.removeProperty('scale'); layout();
+  canvas.focus({ preventScroll: true });
 }
 function fillResult() {
   const t = T(), r = game.result;
-  $('rank').textContent = r.rank; $('rank').classList.toggle('long', r.rank.length > 1);
-  $('resultTrack').textContent = `${track.name} · ${t[track.level]}`;
+  $('rank').textContent = r.rank;
   $('total').textContent = r.score.toLocaleString('en-US');
-  $('newBest').hidden = !game.newBest;
   const rows = [[t.time, clock(r.time)], [t.maxCombo, `×${r.combo}`], ['ON BEAT', `×${game.beats}`], [t.bonusLocks, `+${r.bonus.locks}`], [t.bonusTime, `+${r.bonus.time}`], [t.bonusPure, `+${r.bonus.pure}`], [t.best, game.best.toLocaleString('en-US')]];
   $('resultStats').replaceChildren(...rows.filter(([, v]) => v !== '+0').flatMap(([k, v]) => {
     const dt = document.createElement('dt'), dd = document.createElement('dd');
@@ -337,46 +345,33 @@ function fillResult() {
     return [dt, dd];
   }));
   $('pure').hidden = !r.pure;
-}
-const barSpring = new Spring(38, 0.17);
-let roll = null, filling = false; // score run-up; beads on their way to the FEVER bar
-function showMeter() { $('meter').style.transform = `scaleX(${game.meter / 100})`; }
-/** Beads fly from the opened tiles into the FEVER bar, which only fills and shakes when they hit it. */
-function feedFever(t, cells) {
-  const r = $('fever').firstElementChild.getBoundingClientRect(), many = Math.min(7, 2 + Math.floor(cells.length / 4));
-  const from = Array.from({ length: many }, (_, i) => board.centre(cells[Math.floor((i + 0.5) * cells.length / many)].i));
-  filling = stage.feed(t, from, { x: r.x + r.width * Math.max(0.06, Math.min(0.96, game.meter / 100)), y: r.y + r.height / 2 }, (i) => {
-    if (!i) { filling = false; showMeter(); }
-    barSpring.kick(i ? 13 : 34);
-  });
+  $('cover').setAttribute('aria-label', `${track.name} · ${t.rank} ${r.rank} · ${t.total} ${r.score}`);
+  printCover($('cover'), game, trail, cuts, clock(r.time), t);
 }
 function restart(el, name) { el.classList.remove(name); void el.offsetWidth; el.classList.add(name); }
 function refresh() {
   $('mines').textContent = game.minesLeft;
-  if (!filling) showMeter();
-  $('fever').firstElementChild.setAttribute('aria-valuenow', Math.round(game.meter));
-  $('fever').classList.toggle('on', game.fever);
-  $('feverText').textContent = game.fever ? 'FEVER MODE!!  ×2' : 'FEVER';
+  $('fever').setAttribute('aria-valuenow', Math.round(game.meter));
   $('scan').disabled = !game.fever || game.state !== 'playing';
   $('scan').classList.toggle('ready', !$('scan').disabled);
   const c = $('combo'), text = `×${game.combo}`;
   if ($('comboValue').textContent !== text) {
-    if (game.combo) {
-      $('comboValue').textContent = text;
-      c.style.setProperty('--tilt', `${((Math.random() - 0.5) * 16).toFixed(1)}deg`);
-      restart(c, 'pop');
-      if ([10, 25, 50].includes(game.combo)) {
-        restart(c, 'blaze');
-        const r = c.getBoundingClientRect(), t = performance.now();
-        track.colors.forEach((color, i) => stage.ring(t + i * 70, r.x + r.width / 2, r.y + r.height / 2, 70 + i * 26, color, 520));
-        stage.rim(t, 0.8);
-      }
-    }
+    $('comboValue').textContent = text;
+    c.firstChild.dataset.ink = 'COMBO';
+    $('comboValue').dataset.ink = text;
+    c.dataset.depth = game.combo >= 15 ? 3 : game.combo >= 6 ? 2 : 1;
+    c.classList.toggle('hundred', game.combo >= 100);
+    if (game.combo) restart(c, 'pop');
   }
   c.classList.toggle('on', game.combo > 1);
 }
 function showLayers() {
-  const n = game && game.state === 'playing' ? audio.active : 0;
+  if (!game) return;
+  const act = Math.max(1, conductor.act), t = T();
+  $('actNo').textContent = t.actNo[act - 1];
+  $('actName').textContent = t.acts[track.id][act - 1];
+  const n = game.state === 'ready' ? 0 : act + 1;
+  $('layers').setAttribute('aria-label', `${t.layersLabel} ${n}/5`);
   [...$('layers').children].forEach((el, i) => el.classList.toggle('on', i < n));
 }
 const announce = (text) => { $('cellStatus').textContent = text; };
@@ -411,17 +406,15 @@ canvas.addEventListener('pointerdown', (e) => {
   const held = touch;
   held.timer = setTimeout(() => { held.timer = setTimeout(() => {
     if (touch !== held) return;
-    held.done = true; board.press = -1;
+    held.done = true; board.press = -1; stage.setCharge(null);
     act('lock', i, onBeat); if (navigator.userActivation?.hasBeenActive) navigator.vibrate?.(18);
   }); }, HOLD);
 });
 function endTouch() {
   clearTimeout(touch?.timer);
-  if (touch && !touch.done) stage.setCharge(null);
+  stage.setCharge(null);
   touch = null; board.press = -1;
 }
-// The performer watches the pointer wherever it is.
-for (const kind of ['pointermove', 'pointerdown']) addEventListener(kind, (e) => character.look(e.clientX, e.clientY), { passive: true });
 canvas.addEventListener('pointermove', (e) => {
   if (e.pointerType === 'mouse') { board.hover = board.cellAt(e.clientX, e.clientY); return; }
   if (!touch || touch.id !== e.pointerId || touch.done) return;
@@ -443,8 +436,12 @@ canvas.addEventListener('pointerleave', () => { board.hover = board.press = -1; 
 // Browsers only let sound start inside a real gesture, and they disagree on which event counts (iOS wants
 // the touch itself), so every one of them asks; unlock() does nothing once the sound is running.
 let asleep = true; // was there no sound when this gesture began?
-for (const type of ['touchstart', 'touchend', 'pointerdown', 'pointerup', 'click', 'keydown']) addEventListener(type, () => {
+for (const type of ['touchstart', 'touchend', 'pointerdown', 'pointerup', 'click', 'keydown']) addEventListener(type, (e) => {
   if (type === 'pointerdown' || type === 'keydown') asleep = !audio.awake;
+  // Chromium grants activation on touch release. Keep WebKit's synchronous
+  // touchstart attempt, and avoid priming a blocked context on other engines.
+  if (!audio.ctx && !globalThis.webkitAudioContext && navigator.userActivation?.isActive === false
+      && (type === 'touchstart' || (type === 'pointerdown' && e.pointerType === 'touch'))) return;
   audio.unlock();
 }, { capture: true, passive: true });
 addEventListener('contextmenu', (e) => e.preventDefault());
@@ -454,9 +451,15 @@ const dialogOpen = () => $('rules').open || $('binds').open;
 const STEPS = { left: [-1, 0], right: [1, 0], up: [0, -1], down: [0, 1] };
 addEventListener('keydown', (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey || dialogOpen()) return;
+  if (e.key === 'Tab' && !$('result').hidden) {
+    const buttons = [...document.querySelectorAll('.card-buttons button')];
+    const index = buttons.indexOf(document.activeElement);
+    buttons[(index + (e.shiftKey ? -1 : 1) + buttons.length) % buttons.length].focus();
+    e.preventDefault(); return;
+  }
   const key = keyOf(e), action = actionOf(save.keys, key), at = document.activeElement;
   if (key === 'escape') {
-    if ($('deck').classList.contains('open')) { openDeck(false); $('pick').focus(); } else $('result').hidden = true;
+    if ($('deck').classList.contains('open')) { openDeck(false); $('pick').focus(); } else if (!$('result').hidden) review();
     return;
   }
   // The slider, and a button reached with Tab, keep the keys that work them.
@@ -472,6 +475,10 @@ addEventListener('keydown', (e) => {
     const c = board.cursor < 0 ? Math.floor(game.size / 2) : board.cursor;
     const x = c % track.cols + (board.cursor < 0 ? 0 : step[0]), y = Math.floor(c / track.cols) + (board.cursor < 0 ? 0 : step[1]);
     if (x >= 0 && y >= 0 && x < track.cols && y < track.rows) board.cursor = y * track.cols + x;
+    if (zoom > 1) {
+      const c = board.centre(board.cursor), r = area.getBoundingClientRect(), h = board.cell / board.dpr / 2;
+      movePan(clamp(c.x, r.left + h, r.right - h) - c.x, clamp(c.y, r.top + h, r.bottom - h) - c.y);
+    }
     describe(board.cursor);
   } else if (board.cursor >= 0) {
     act(action === 'lock' ? 'lock' : 'sweep', board.cursor, isOnBeat(phase()));
@@ -484,7 +491,14 @@ $('scan').onclick = scan;
 $('zoom').onclick = toggleZoom;
 $('retry').onclick = $('brokenRetry').onclick = $('again').onclick = () => change();
 $('next').onclick = () => change((TRACKS.indexOf(track) + 1) % TRACKS.length);
-$('review').onclick = () => { $('result').hidden = true; canvas.focus({ preventScroll: true }); };
+$('review').onclick = review;
+$('showCover').onclick = showCover;
+$('download').onclick = () => {
+  const a = document.createElement('a');
+  a.download = `NBS-${track.no}-${$('cover').dataset.edition}.png`;
+  a.href = $('cover').toDataURL('image/png');
+  a.click();
+};
 $('pick').onclick = () => openDeck(!$('deck').classList.contains('open'));
 addEventListener('pointerdown', (e) => { if (!e.target.closest?.('#deck, #pick')) openDeck(false); }, { capture: true });
 $('lang').onclick = () => { save.lang = save.lang === 'zh' ? 'en' : 'zh'; store(); applyLanguage(); };
@@ -561,45 +575,45 @@ let resizing = 0;
 const relayout = () => { cancelAnimationFrame(resizing); resizing = requestAnimationFrame(layout); };
 for (const type of ['resize', 'orientationchange']) addEventListener(type, relayout);
 visualViewport?.addEventListener('resize', relayout);
-addEventListener('scroll', () => placeStage(), { passive: true });
-document.addEventListener('visibilitychange', () => { if (document.hidden) audio.pause(); else { last = performance.now(); audio.resume(); } });
+document.addEventListener('visibilitychange', () => { if (document.hidden) { endTouch(); audio.pause(); } else { last = performance.now(); audio.resume(); } });
 
 // ---- frame loop ---------------------------------------------------------------------------------
 function frame(now) {
   requestAnimationFrame(frame);
-  const dt = Math.min(0.1, Math.max(0, (now - last) / 1000));
+  const dt = clamp((now - last) / 1000, 0, 0.1);
   last = now;
-  character.paused = dialogOpen();
-  if (!character.paused) game.tick(dt);
-  const beat = audio.getBeat(), ph = audio.getBeatPhase();
-  const show = game.state !== 'lost' && (game.fever || now < feverUntil || game.state === 'won');
-  if (show !== feverOn) {
-    feverOn = show;
-    if (!show && game.state === 'playing') character.trigger('IDLE_GROOVE', now);
+  if (document.hidden || (!bow && !$('result').hidden)) return;
+  if (!dialogOpen()) game.tick(dt);
+  const beat = audio.getBeat(), phase = beat % 1, playing = game.state === 'playing';
+  const fever = playing && beat < feverUntil;
+  audio.fever = fever;
+  if (playing) {
+    followAct(beat);
+    breath.step(beat, audio.beat, dt);
+    if (breath.resting && !breath.wake) audio.setHush(1);
   }
-  const live = game.state === 'playing';
-  followAct(now);
-  stage.draw(now, dt, { beat, spectrum: audio.getSpectrum(), fever: show, energy: live ? 0.35 + game.progress * 0.65 : game.state === 'won' ? 1 : 0.2 });
-  board.draw(now, ph, { fever: show, onBeat: live && isOnBeat(ph) });
-  const o = stage.shakeOffset(now);
-  app.style.transform = o ? `translate(${o.x.toFixed(1)}px,${o.y.toFixed(1)}px)` : '';
-  if (roll?.to !== game.score && shownScore !== game.score) { roll = { from: shownScore, to: game.score, t: now }; restart($('score'), 'lit'); }
+  if (bow) finale(beat, now);
+  const freeze = bow && beat - bow.from < 0.5;
+  if (!freeze) stage.draw(now, dt, { beat, spb: audio.beat, energy: audio.getEnergy(beat),
+    advance: game.advance, hush: playing ? breath.hush : 0, fever, playing, shape: contour.of(game) });
+  board.draw(now, phase, { fever, onBeat: playing && isOnBeat(phase), charge: game.meter / 100 });
+  if (roll?.to !== game.score && shownScore !== game.score) {
+    roll = { from: shownScore, to: game.score, t: now };
+    restart($('score'), 'lit');
+  }
   if (shownScore !== game.score) {
-    const k = save.calm ? 1 : Math.min(1, Math.max(0, (now - roll.t) / 240));
+    const k = save.calm ? 1 : clamp((now - roll.t) / 240);
     shownScore = Math.round(roll.from + (roll.to - roll.from) * (1 - (1 - k) ** 3));
     $('score').textContent = shownScore.toLocaleString('en-US');
-  } else if (!game.score && $('score').textContent !== '0') $('score').textContent = '0';
-  if (barSpring.x || barSpring.v) {
-    const x = barSpring.step(0, dt), bar = $('fever').firstElementChild;
-    if (Math.abs(x) < 0.004 && Math.abs(barSpring.v) < 0.2) barSpring.set(0);
-    bar.style.scale = barSpring.x ? `${(1 + x * 0.025).toFixed(4)} ${(1 - x * 0.24).toFixed(4)}` : '';
-    bar.style.translate = barSpring.x ? `${(x * 7).toFixed(2)}px 0` : '';
+    $('score').classList.toggle('wide', shownScore >= 10000);
   }
   if (Math.floor(game.elapsed) !== second) { second = Math.floor(game.elapsed); $('time').textContent = clock(second); }
-  if (game.fever || pulseOn) { pulseOn = game.fever; $('scan').style.setProperty('--pulse', game.fever ? Math.exp(-ph * 4).toFixed(2) : 0); }
 }
 
 applyLanguage();
 newGame(TRACKS[save.track] ? save.track : 0);
-if (params.has('qa')) globalThis.__nbs = { get game() { return game; }, audio, stage, board, character, act, scan, deduce, get zoom() { return zoom; }, get touch() { return touch; } };
+if (params.has('qa')) globalThis.__nbs = {
+  get game() { return game; }, audio, stage, board, act, scan, deduce, conductor, breath, contour,
+  get zoom() { return zoom; }, get touch() { return touch; }, get bow() { return bow; },
+};
 requestAnimationFrame(frame);

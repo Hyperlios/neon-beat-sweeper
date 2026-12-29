@@ -13,9 +13,11 @@ from fontTools.ttLib import TTFont
 
 root = Path(__file__).resolve().parent.parent
 kanit, smiley = Path(sys.argv[1]), Path(sys.argv[2])
-text = ''.join((root / p).read_text('utf-8') for p in ('index.html', 'src/i18n.js', 'src/engine.js', 'tools/cover.html') if (root / p).exists())
+sources = ('index.html', 'src/i18n.js', 'src/main.js', 'src/keys.js',
+           'src/cover.js', 'src/engine.js', 'tools/cover.html')
+text = ''.join((root / p).read_text('utf-8') for p in sources)
 cjk = ''.join(sorted(set(re.findall(r'[\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]', text))))
-latin = ''.join(chr(c) for c in range(32, 127)) + '×·–—'
+latin = ''.join(chr(c) for c in range(32, 127)) + '×·–—…•←↑→↓'
 
 
 def build(source, out, chars, family, style):
@@ -33,6 +35,10 @@ def build(source, out, chars, family, style):
         elif n.nameID not in (0, 13, 14): font['name'].names.remove(n)
     font.flavor = 'woff2'
     font.save(root / 'fonts' / out)
+    with TTFont(root / 'fonts' / out) as saved:
+        missing = set(chars).difference(map(chr, saved.getBestCmap()))
+        if missing:
+            raise ValueError(f'{out} lacks {"".join(sorted(missing))}')
     print(out, (root / 'fonts' / out).stat().st_size, 'bytes', len(chars), 'chars')
 
 

@@ -5,7 +5,8 @@
 const LOOKAHEAD = 0.14;
 const TIMER_MS = 25;
 export const LAYERS = ['kick', 'drums', 'pad', 'arp', 'lead'];
-export const LAYER_AT = [0, 0.15, 0.35, 0.6, 0.8];
+// One layer per act: the kick is there from the start, the first sweep brings the drums, then one more at 25, 50 and 75 %.
+const ATTACK = 0.02, RELEASE = 0.18; // seconds, for the energy the visuals read
 
 const hz = (m) => 440 * 2 ** ((m - 69) / 12);
 
@@ -70,6 +71,7 @@ const SONGS = {
   },
 };
 
+const FLOOR = { kick: 0.16, drums: 0.035, pad: 0.06, arp: 0.045, lead: 0.035 }; // RMS below which a layer never counts as loud
 const LEVEL = { kick: 0.95, drums: 0.62, pad: 0.5, arp: 0.42, lead: 0.4 };
 
 export class AudioEngine {
@@ -86,7 +88,14 @@ export class AudioEngine {
     this.active = 0;
     this.fever = false;
     this.pluckIndex = 0;
-    this.bins = new Float32Array(24);
+    this.voices = new Set();
+    this.clocked = false;
+    this.plan = null; // the next scheduled bar line
+    this.act = 0;
+    this.hush = 0;
+    this.energy = new Float32Array(LAYERS.length);
+    this.loud = new Float32Array(LAYERS.length);
+    this.energyAt = 0;
     this.idleFrom = now();
   }
 
@@ -164,7 +173,10 @@ export class AudioEngine {
     this.music = g(1);
     this.music.connect(this.brake); this.brake.connect(this.brakeFilter);
     this.musicOut = g(1, this.master);
-    this.brakeFilter.connect(this.musicOut);
+    // While the player thinks, a gentle low-pass takes the top off the music. It never touches the timing.
+    this.hushFilter = ctx.createBiquadFilter();
+    this.hushFilter.type = 'lowpass'; this.hushFilter.frequency.value = 20000; this.hushFilter.Q.value = 0.3;
+    this.brakeFilter.connect(this.hushFilter); this.hushFilter.connect(this.musicOut);
     this.sfx = g(0.85, this.master);
 
     const len = Math.floor(ctx.sampleRate * 1.7);
@@ -183,7 +195,14 @@ export class AudioEngine {
 
     this.duck = g(1, this.music); // side-chain bus for pads, arps and lead
     this.bus = {};
-    for (const name of LAYERS) this.bus[name] = g(0, name === 'kick' || name === 'drums' ? this.music : this.duck);
+    this.tap = {};
+    for (const name of LAYERS) {
+      this.bus[name] = g(0, name === 'kick' || name === 'drums' ? this.music : this.duck);
+      const tap = this.tap[name] = ctx.createAnalyser(); // after the layer's gain, so a closed layer reads as zero
+      tap.fftSize = 512;
+      this.bus[name].connect(tap);
+    }
+    this.wave = new Float32Array(512);
 
     const noise = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
     const nd = noise.getChannelData(0);
@@ -200,6 +219,8 @@ export class AudioEngine {
     this.beat = 60 / track.bpm;
     this.idleFrom = now();
     this.pluckIndex = 0;
+    this.energy.fill(0); this.loud.fill(0);
+    this.act = 0; this.active = 0; this.fever = false;
     if (this.ctx) this.echoTime.delayTime.value = this.beat * 0.75;
   }
 
@@ -209,10 +230,12 @@ export class AudioEngine {
     if (this.ctx) this.out.gain.setTargetAtTime(muted ? 0 : volume, this.ctx.currentTime, 0.02);
   }
 
-  start(at) {
-    if (!this.ctx) return;
+  start(at, act = 1) {
     this.stop();
-    const t = at ?? this.ctx.currentTime + 0.05;
+    this.idleFrom = now();
+    this.act = act; this.active = act + 1;
+    if (!this.ctx) return;
+    const t = at ?? this.ctx.currentTime + 0.025;
     const p = [this.brake.delayTime, this.brakeFilter.frequency, this.musicOut.gain];
     for (const x of p) x.cancelScheduledValues(0);
     this.brake.delayTime.setValueAtTime(0, t);
@@ -224,27 +247,56 @@ export class AudioEngine {
     this.startAt = t;
     this.step = 0;
     this.pluckIndex = 0;
-    this.playing = true;
-    this.active = 0;
+    this.playing = this.clocked = true;
+    this.plan = null;
     this.fever = false;
-    for (const name of LAYERS) { this.bus[name].gain.cancelScheduledValues(0); this.bus[name].gain.setValueAtTime(0, t); }
-    this.setProgress(0, false);
+    this.hush = 0;
+    this.hushFilter.frequency.cancelScheduledValues(0);
+    this.hushFilter.frequency.setValueAtTime(20000, t);
+    for (const [i, name] of LAYERS.entries()) {
+      const fader = this.bus[name].gain;
+      fader.cancelScheduledValues(0);
+      fader.setValueAtTime(i < this.active ? LEVEL[name] : 0, t);
+    }
     if (typeof this.ctx.startRendering !== 'function') this.timer = setInterval(() => this.pump(this.ctx.currentTime + LOOKAHEAD), TIMER_MS);
     this.pump(t + LOOKAHEAD);
   }
 
-  stop() { clearInterval(this.timer); this.timer = 0; this.playing = false; }
+  stop(tail = false) {
+    clearInterval(this.timer); this.timer = 0; this.playing = false; this.plan = null;
+    if (!tail) this.clocked = false;
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    // A pending transition, chain or encore cannot spill into a new game.
+    for (const source of this.voices) {
+      if (!tail || source.when > now) { source.stop(now); this.voices.delete(source); }
+    }
+    if (!tail) {
+      this.musicOut.gain.cancelScheduledValues(0);
+      this.musicOut.gain.setTargetAtTime(0, now, 0.008);
+    }
+  }
 
-  /** Opens arrangement layers as the board clears. */
-  setProgress(progress, fever) {
-    this.fever = fever;
-    const count = fever ? 5 : LAYER_AT.filter((at) => progress >= at).length;
-    this.active = count;
-    if (!this.ctx || !this.playing) return;
+  // Schedule the faders AND the notes for this bar. FEVER is an overlay and
+  // cannot unlock a future act or cancel its pending downbeat.
+  setAct(act, beat) {
+    const at = this.startAt + beat * this.beat;
+    if (!this.ctx || !this.playing) { this.act = act; this.active = act + 1; return; }
+    this.plan = { at, act };
     LAYERS.forEach((name, k) => {
-      const on = k < count;
-      this.bus[name].gain.setTargetAtTime(on ? LEVEL[name] : 0, this.ctx.currentTime, k === 0 ? 0.01 : on ? 0.35 : 0.5);
+      if (k === act) this.bus[name].gain.setTargetAtTime(LEVEL[name], at, 0.025);
     });
+  }
+
+  setHush(amount, wakeBeat) {
+    if (amount === this.hush) return;
+    this.hush = amount;
+    if (!this.ctx) return;
+    const p = this.hushFilter.frequency, t = this.ctx.currentTime;
+    const from = wakeBeat && this.playing ? Math.max(t, this.startAt + wakeBeat * this.beat) : t;
+    if (p.cancelAndHoldAtTime) p.cancelAndHoldAtTime(from);
+    else p.cancelScheduledValues(from);
+    p.setTargetAtTime(amount ? 3500 : 20000, from, amount ? 0.55 : 0.035);
   }
 
   pump(until) {
@@ -252,10 +304,12 @@ export class AudioEngine {
     const s = this.beat / 4;
     // A throttled tab resumes on the grid rather than firing every missed note at once.
     const behind = Math.floor((this.ctx.currentTime - this.startAt) / s);
-    if (behind > this.step + 2) this.step = behind;
+    if (behind > this.step) this.step = Math.ceil((this.ctx.currentTime - this.startAt) / s);
     while (this.startAt + this.step * s < until) {
       const swing = this.step % 2 ? this.song.swing * s : 0;
-      this.schedule(this.step, Math.max(this.startAt + this.step * s + swing, this.ctx.currentTime), s);
+      const at = this.startAt + this.step * s;
+      if (this.plan && at >= this.plan.at - 0.001) { this.act = this.plan.act; this.active = this.act + 1; this.plan = null; }
+      this.schedule(this.step, Math.max(at + swing, this.ctx.currentTime), s);
       this.step++;
     }
   }
@@ -304,10 +358,19 @@ export class AudioEngine {
     g.connect(to);
     return g;
   }
+  play(source, to, t, dur, offset) {
+    this.voices.add(source);
+    source.when = t;
+    source.onended = () => this.voices.delete(source);
+    source.connect(to);
+    if (offset === undefined) source.start(t);
+    else source.start(t, offset);
+    source.stop(t + dur);
+  }
   osc(type, freq, t, dur, to, detune = 0) {
     const o = this.ctx.createOscillator();
     o.type = type; o.frequency.setValueAtTime(freq, t); o.detune.value = detune;
-    o.connect(to); o.start(t); o.stop(t + dur);
+    this.play(o, to, t, dur);
     return o;
   }
   filter(type, f, q, to) {
@@ -323,7 +386,7 @@ export class AudioEngine {
   burst(t, dur, to) {
     const n = this.ctx.createBufferSource();
     n.buffer = this.noise; n.loop = true;
-    n.connect(to); n.start(t, (t * 7.13) % 0.8); n.stop(t + dur);
+    this.play(n, to, t, dur, (t * 7.13) % 0.8);
   }
   pumpDuck(t, floor) {
     const p = this.duck.gain;
@@ -392,19 +455,27 @@ export class AudioEngine {
     const from = pool.findIndex((n) => chord.includes(n % 12));
     return pool.slice(from);
   }
-  chime(t, midi, v) {
-    const g = this.env(t, v, 0.002, 0.42, this.sfx);
-    g.connect(this.echo);
+  chime(t, midi, v, to = this.sfx) {
+    const g = this.env(t, v, 0.002, 0.42, to);
+    if (to === this.sfx) g.connect(this.echo);
     this.osc('triangle', hz(midi), t, 0.46, g);
-    this.osc('sine', hz(midi) * 2, t, 0.3, this.env(t, v * 0.45, 0.001, 0.22, this.sfx));
-    this.osc('sine', hz(midi) * 5.4, t, 0.05, this.env(t, v * 0.12, 0.001, 0.035, this.sfx));
+    this.osc('sine', hz(midi) * 2, t, 0.3, this.env(t, v * 0.45, 0.001, 0.22, to));
+    this.osc('sine', hz(midi) * 5.4, t, 0.05, this.env(t, v * 0.12, 0.001, 0.035, to));
   }
-  sweep(count = 1, onBeat = false) {
+  sweep(count = 1, onBeat = false, chain = false) {
     if (!this.ctx) return;
     const pool = this.notePool(), t = this.ctx.currentTime + 0.004;
-    if (count >= 6) {
-      const notes = Math.min(pool.length, 14, 5 + Math.floor(count / 4));
-      for (let i = 0; i < notes; i++) this.chime(t + i * 0.036, pool[i], 0.2 - i * 0.006);
+    if (chain || count >= 6) {
+      // A chain answers at once, then climbs in eighth notes on the grid. A new chain takes over from the last one.
+      if (this.run) this.run.gain.setTargetAtTime(0, t, 0.03);
+      const run = this.run = this.ctx.createGain(); run.connect(this.sfx);
+      const eighth = this.beat / 2, notes = Math.min(9, 3 + Math.round(Math.sqrt(count)));
+      const from = this.running ? this.startAt + Math.ceil((t - this.startAt) / eighth + 0.35) * eighth : t + eighth;
+      for (let i = 0; i < notes; i++) {
+        const at = i ? from + (i - 1) * eighth : t;
+        this.chime(at, pool[Math.min(i + 1, pool.length - 1)], 0.26 - i * 0.012, run);
+        if (i % 2 === 0) this.chime(at, pool[Math.min(i + 3, pool.length - 1)], 0.1, run);
+      }
       this.pluckIndex = 0;
       return;
     }
@@ -426,22 +497,23 @@ export class AudioEngine {
     const t = this.ctx.currentTime + 0.003;
     this.osc('triangle', on ? 1720 : 980, t, 0.05, this.env(t, 0.4, 0.001, 0.035, this.sfx));
     this.osc('square', on ? 860 : 520, t, 0.03, this.env(t, 0.13, 0.001, 0.02, this.sfx));
-    this.burst(t, 0.06, this.filter('bandpass', on ? 3100 : 1500, 1.4, this.env(t, 0.4, 0.001, 0.045, this.sfx)));
+    if (on) this.burst(t, 0.08, this.filter('highpass', 7600, 0.8, this.env(t, 0.62, 0.001, 0.05, this.sfx))); // a closed hi-hat
+    else this.burst(t, 0.06, this.filter('bandpass', 1500, 1.4, this.env(t, 0.4, 0.001, 0.045, this.sfx)));
   }
   riser() {
     if (!this.ctx) return;
     const t = this.ctx.currentTime, pool = this.notePool();
+    this.kick(t, false, 0.8);
     const f = this.filter('bandpass', 700, 2.2, this.env(t, 0.34, 0.34, 0.5, this.sfx));
     f.frequency.setValueAtTime(700, t); f.frequency.exponentialRampToValueAtTime(9000, t + 0.4);
     this.burst(t, 0.9, f);
     [0, 2, 4, 5, 7, 9].forEach((n, i) => this.chime(t + 0.05 + i * 0.05, pool[Math.min(n + 2, pool.length - 1)], 0.2));
   }
-  /** Into the next act: a filtered sweep that climbs through one bar and lands on the bar line as a crash. */
-  transition() {
+  /** Into the next act: a filtered sweep that climbs for up to a bar and lands on the bar line at `beat` as a crash. */
+  transition(beat) {
     if (!this.ctx || !this.playing) return 0;
-    const now = this.ctx.currentTime, bar = this.beat * 4;
-    let land = this.startAt + Math.ceil((now - this.startAt) / bar) * bar;
-    if (land - now < this.beat * 1.5) land += bar; // too close to breathe in: take the bar after
+    const now = this.ctx.currentTime, bar = this.beat * 4, land = this.startAt + beat * this.beat;
+    if (land < now + 0.05) return 0;
     const t = Math.max(now, land - bar), dur = land - t;
     const up = this.ctx.createGain(); up.connect(this.sfx);
     up.gain.setValueAtTime(0.0001, t); up.gain.exponentialRampToValueAtTime(0.2, land - 0.03); up.gain.linearRampToValueAtTime(0.0001, land + 0.02);
@@ -467,7 +539,7 @@ export class AudioEngine {
   miss() {
     if (!this.ctx) return;
     const t = this.ctx.currentTime, T = 0.85;
-    this.stop();
+    this.stop(true);
     const curve = Float32Array.from({ length: 65 }, (_, i) => ((i / 64) ** 2 * T) / 2);
     this.brake.delayTime.cancelScheduledValues(t);
     this.brake.delayTime.setValueCurveAtTime(curve, t, T);
@@ -477,32 +549,46 @@ export class AudioEngine {
     this.musicOut.gain.cancelScheduledValues(t);
     this.musicOut.gain.setValueAtTime(1, t + T * 0.6);
     this.musicOut.gain.linearRampToValueAtTime(0, t + T);
-    const o = this.osc('sine', 130, t, 0.6, this.env(t, 0.6, 0.002, 0.5, this.sfx));
-    o.frequency.exponentialRampToValueAtTime(34, t + 0.4);
-    this.burst(t, 0.3, this.filter('lowpass', 2600, 0.8, this.env(t, 0.28, 0.001, 0.22, this.sfx)));
+    // A low, muffled thud: nothing shrill for a mistake.
+    if (this.run) this.run.gain.setTargetAtTime(0, t, 0.02);
+    const o = this.osc('sine', 118, t, 0.75, this.env(t, 0.78, 0.004, 0.62, this.sfx));
+    o.frequency.exponentialRampToValueAtTime(32, t + 0.42);
+    this.burst(t, 0.3, this.filter('lowpass', 620, 0.7, this.env(t, 0.34, 0.002, 0.24, this.sfx)));
   }
-  win() {
-    if (!this.ctx) return;
+  // Four closing bars: half a beat of stillness, then a soft pickup. The mines
+  // ring out in bar two, three accents drive the echoes, and the last chord holds the cover.
+  win(mines = 10) {
+    const gap = 4 / Math.max(1, mines), beat = this.getBeat();
+    if (!this.ctx) return { from: beat, gap };
+    const b = this.beat, s = b / 4, now = this.ctx.currentTime;
     this.stop();
-    const c = this.ctx, t = c.currentTime + 0.03, s = this.beat / 4;
-    this.musicOut.gain.cancelScheduledValues(c.currentTime);
-    this.duck.gain.cancelScheduledValues(c.currentTime);
-    this.duck.gain.setValueAtTime(1, c.currentTime);
-    for (const name of LAYERS) { this.bus[name].gain.cancelScheduledValues(c.currentTime); this.bus[name].gain.setTargetAtTime(LEVEL[name], c.currentTime, 0.01); }
-    const hits = [[0, 3], [3, 3], [6, 2], [8, 14]];
-    this.song.fanfare.forEach((chord, i) => {
-      const [at, len] = hits[i], when = t + at * s, last = i === 3;
-      this.pad(when, chord, len * s, 1.25);
-      this.pad(when, chord.map((n) => n - 12), len * s, 0.7);
-      this.lead(when, chord[chord.length - 1] + (last ? 0 : 12), len * s, this.bus.arp, 0.4);
-      this.kick(when, false, 1);
-      this.bass(when, chord[0] - 24, len * s, this.track.id);
-      this.clap(when, 0.4);
+    this.clocked = true; // keep reading WebAudio for all 16 closing beats
+    this.setHush(0);
+    this.hushFilter.frequency.cancelScheduledValues(now);
+    this.hushFilter.frequency.setValueAtTime(20000, now);
+    const t = now;
+    this.musicOut.gain.cancelScheduledValues(now);
+    this.musicOut.gain.setValueAtTime(0, now);
+    this.musicOut.gain.setTargetAtTime(1, t + b / 2, 0.02);
+    this.duck.gain.cancelScheduledValues(now);
+    this.duck.gain.setValueAtTime(1, now);
+    for (const name of LAYERS) { this.bus[name].gain.cancelScheduledValues(now); this.bus[name].gain.setTargetAtTime(LEVEL[name], now, 0.01); }
+    const pool = [0, 12, 24].flatMap((oct) => this.song.scale.map((n) => n + oct));
+    for (let i = 0; i < mines; i++) this.chime(t + (4 + i * gap) * b, pool[Math.min(pool.length - 1, Math.floor((i / Math.max(1, mines - 1)) * (pool.length - 1)))], 0.24);
+    for (let i = 1; i < 8; i++) { this.kick(t + i * b, false, 0.8); if (i % 2) this.clap(t + i * b, 0.35); this.hat(t + (i + 0.5) * b, 0.22, 0.09, 0); }
+    const chord = this.song.fanfare;
+    chord.slice(0, 3).forEach((c, i) => {
+      const when = t + (8 + [0, 1.5, 3][i]) * b, len = [1.5, 1.5, 1][i] * b;
+      this.pad(when, c, len, 1.2); this.pad(when, c.map((n) => n - 12), len, 0.65);
+      this.lead(when, c[c.length - 1] + 12, len, this.bus.arp, 0.38);
+      this.kick(when, false, 1); this.clap(when, 0.4); this.bass(when, c[0] - 24, len, this.track.id);
     });
-    const end = t + 8 * s;
-    this.hat(end, 0.4, 1.3, 0);
-    const pool = this.song.scale;
-    for (let i = 0; i < 12; i++) this.chime(end + 0.08 + i * s * 0.5, pool[i % 5] + 12 * Math.floor(i / 5), 0.17 - i * 0.007);
+    const last = chord[3], end = t + 12 * b;
+    this.pad(end, last, 3.6 * b, 1.25); this.pad(end, last.map((n) => n - 12), 3.6 * b, 0.7);
+    this.lead(end, last[last.length - 1], 3 * b, this.bus.arp, 0.4);
+    this.kick(end, false, 1); this.bass(end, last[0] - 24, 3 * b, this.track.id); this.hat(end, 0.4, 1.3, 0);
+    for (let i = 0; i < 10; i++) this.chime(end + 0.08 + i * s, this.song.scale[i % 5] + 12 * Math.floor(i / 5), 0.16 - i * 0.008);
+    return { from: Math.max(0, (t - this.startAt) / b), gap };
   }
 
   // ---- visual sync ----
@@ -510,35 +596,35 @@ export class AudioEngine {
   /** Beats since the groove started, compensated for output latency so visuals match what is heard. */
   getBeat() {
     const beat = this.beat || 0.5;
-    if (this.running) return Math.max(0, (this.ctx.currentTime - (this.ctx.outputLatency || this.ctx.baseLatency || 0) - this.startAt) / beat);
+    if (this.clocked && this.ctx?.state === 'running') {
+      const b = Math.max(0, (this.ctx.currentTime - (this.ctx.outputLatency || this.ctx.baseLatency || 0) - this.startAt) / beat);
+      this.idleFrom = now() - b * beat * 1000; // if the sound stops, the picture carries on from here
+      return b;
+    }
     return (now() - this.idleFrom) / 1000 / beat;
   }
   getBeatPhase() { return this.getBeat() % 1; }
 
-  /** 24 log-spaced bands, 0..1. Falls back to a beat-shaped synthetic spectrum when nothing is sounding. */
-  getSpectrum() {
-    const live = this.ctx && this.ctx.state === 'running' && (this.playing || this.freshSound());
-    const beat = this.getBeat(), phase = beat % 1;
-    if (live) this.analyser.getByteFrequencyData(this.freq);
-    const top = this.ctx ? this.ctx.sampleRate / 2 : 24000;
-    for (let i = 0; i < 24; i++) {
-      let v;
+  /** Loudness of each layer, 0..1, with a 20 ms attack and a 180 ms release. Without sound it follows the beat instead. */
+  getEnergy(beat = this.getBeat()) {
+    const t = now() / 1000, dt = Math.min(0.1, Math.max(0.001, t - this.energyAt)), live = this.running;
+    this.energyAt = t;
+    const p = beat % 1, half = (beat * 2) % 1, on = this.active;
+    const fake = live ? null : [Math.exp(-p * 5), 0.8 * Math.exp(-((p + 0.5) % 1) * 7), 0.45 + 0.3 * Math.sin(beat * Math.PI / 2), 0.7 * Math.exp(-half * 3), 0.6 * Math.exp(-((beat * 4) % 1) * 2)];
+    for (let k = 0; k < LAYERS.length; k++) {
+      let v = 0;
       if (live) {
-        const lo = 40 * (14000 / 40) ** (i / 24), hi = 40 * (14000 / 40) ** ((i + 1) / 24);
-        const a = Math.floor((lo / top) * this.freq.length), z = Math.max(a + 1, Math.ceil((hi / top) * this.freq.length));
-        let m = 0;
-        for (let k = a; k < z && k < this.freq.length; k++) m = Math.max(m, this.freq[k]);
-        v = Math.max(0, m / 255 - 0.18) * 1.25 * (0.82 + i * 0.014);
-      } else {
-        const hit = Math.exp(-phase * 4.2), off = Math.exp(-((phase + 0.5) % 1) * 5);
-        v = 0.12 + 0.42 * hit * Math.exp(-i / 6) + 0.2 * off * Math.exp(-(((i - 16) / 5) ** 2)) + 0.14 * (0.5 + 0.5 * Math.sin(beat * 1.7 + i * 1.3));
-      }
-      v = Math.min(1, v);
-      this.bins[i] = v > this.bins[i] ? v : this.bins[i] + (v - this.bins[i]) * 0.22;
+        this.tap[LAYERS[k]].getFloatTimeDomainData(this.wave);
+        let sum = 0;
+        for (let i = 0; i < 512; i += 2) sum += this.wave[i] * this.wave[i];
+        const rms = Math.sqrt(sum / 256);
+        this.loud[k] = Math.max(rms, this.loud[k] * Math.exp(-dt / 8), FLOOR[LAYERS[k]]);
+        v = Math.min(1, rms / this.loud[k]);
+      } else if (k < on) v = fake[k];
+      this.energy[k] += (v - this.energy[k]) * (1 - Math.exp(-dt / (v > this.energy[k] ? ATTACK : RELEASE)));
     }
-    return this.bins;
+    return this.energy;
   }
-  freshSound() { this.analyser.getByteFrequencyData(this.freq); return this.freq.some((v) => v > 90); }
 
   /** The page went to the background. */
   pause() {

@@ -1,54 +1,76 @@
-# NEON BEAT SWEEPER｜霓虹节拍扫雷
+# NEON BEAT SWEEPER｜霓虹节拍扫雷 v5.0
 
-纯逻辑、不用猜的扫雷。每翻开一片，电子编曲就多叠一层，舞台也从第一幕一路推进到第四幕。原生 JavaScript、Canvas 和 WebAudio，没有运行时依赖。
+[在线试玩](https://hyperlios.github.io/neon-beat-sweeper/) · [下载 itch.io 网页包](./itch-io-upload.zip) · [商店封面](./itch-cover.png)
 
-- **试玩**：双击 `开始试玩.command`（需要 Python 3）。
-- **发布到 itch.io**：新建 HTML 项目，上传 `itch-io-upload.zip`，勾选 “This file will be played in the browser”，视口建议 1280×800，并开启全屏按钮和 Mobile friendly。封面用 `itch-cover.png`。
+三首原创电子乐，三张可以靠推理清空的棋盘。每次翻格都会改变画面和编曲。通关后可以把自己的落子路线保存成一张 1500 × 1500 的唱片封面。
 
-## 操作
+![霓虹节拍扫雷的棋盘、黑胶与回声轮廓](itch-cover.png)
 
-| 操作 | 鼠标 / 键盘 | 触屏 |
-| --- | --- | --- |
-| 翻开 | 左键 | 点按 |
-| 锁定 | 右键 | 长按，或切到“锁定”模式 |
-| 连开 | 点已满足的数字 | 点已满足的数字 |
-| FEVER SCAN | `F` | 点按钮 |
-| 重开 | `R` | 点按钮 |
-| 改键位 | 点顶栏的按键图标，或 `?` 说明里的“键位设置” | 曲目菜单里的“键位设置” |
-| 选曲 | 点顶部曲目 | 点左上角曲目胶囊 |
-| 放大棋盘 | 不需要 | 15×15 窄屏点“1× / 1.5×”，单指拖动 |
+## 开始游戏
 
-上表是默认键位。左右键可以互换（右键翻开 / 左键锁定），方向、翻开、锁定、FEVER SCAN 和重开的按键都能改；设置存在浏览器里，可一键恢复默认。
-
-线上版：https://hyperlios.github.io/neon-beat-sweeper/（推送 `main` 后由 GitHub Pages 更新）
-
-## 四幕舞台
-
-清盘进度到 25%、55%、82% 时换幕，FEVER 期间会提前看到第四幕。三首曲子各有自己的世界，写在 `src/world.js`；换幕音效在 `src/audio.js`。
-
-## 角色与跟宠
-
-荧光史莱姆帽兜少女有 8 张动作图，在 `src/character_slime.js` 里被切成 20 条横带逐条变形，脚底锚点不动。没有操作时只呼吸，不换图、不跳；动作图只由玩家操作触发，约 320 ms 后回到待机。音符史莱姆跟宠在 `src/pet.js`，弹簧在 `src/spring.js`。飞向格子的星光弧线和飞向 FEVER 条的星珠在 `src/stage.js`，按键的推挤和数字弹出在 `src/board.js`。
-
-## 手机声音
-
-浏览器只允许在触摸后出声，`src/audio.js` 在第一次触摸里同步解锁。iPhone 上还会把音频会话设为 playback，静音拨片拨着时也应有声；切后台回来后，下一次触摸会恢复声音。
-
-- 换同一角色的图：`python3 tools/prepare_sprites.py <源图目录>`，再核对 `character_slime.js` 里 `POSES` 的脚底、手部锚点。
-- 换成另一个角色：写一个继承 `src/character_stage.js` 中 `CharacterStage` 的类，把 `src/main.js` 里 `as Character` 那一行 import 指过去。接口会收到九种状态，见 `STATES`。
-- 封面 `tools/cover.html` 单独引用了角色图，要一起换。
-
-## 开发
+在 macOS 上双击 `开始试玩.command`，或在项目根目录用 Python 3 启动静态服务，再打开 [本地试玩页](http://127.0.0.1:8000/)。
 
 ```sh
-node tests/engine.test.mjs                 # 规则、求解器、计分、双语文案
-node tests/audio.test.mjs                  # 离线渲染三首曲子并测量电平、分层和拍点
-node tests/e2e.test.mjs [目录] [--shots 目录] [--only 场景名]  # 无头 Chrome 全流程；--only 只跑名字匹配的场景
-python3 tools/preview_sheets.py 截图目录  # 用 --shots 的截图拼出预览图 07 和 08
-python3 tools/prepare_sprites.py <源图目录>   # 1536 px PNG → assets/art/slime_b（Pillow）
-python3 tools/build_anim.py <原帧目录> --out assets  # 绿幕 PNG 原帧 → assets/anim_*.webp（Pillow、NumPy、SciPy）
-node tools/make_cover.mjs                  # itch-cover.png
-python3 tools/build_zip.py                 # itch-io-upload.zip
+python3 -m http.server 8000 --bind 127.0.0.1
 ```
 
-测试需要 Node 22+ 和 Google Chrome。第三方来源见 `THIRD_PARTY_NOTICES.md`。
+| 曲目 | 棋盘 | 雷数 | BPM | 舞台 |
+| --- | --- | --- | --- | --- |
+| CANDY POP | 9 × 9 | 10 | 124 | 糖果波点和破晓黑胶 |
+| CYBER PULSE | 12 × 12 | 22 | 128 | 声呐、水母和电青海面 |
+| STARLIGHT OVERDRIVE | 15 × 15 | 36 | 136 | 星座、椭圆轨道和超新星 |
+
+任意一格都可以开局。首击会展开一片安全区，至少有两个能直接判断邻格地雷的数字。推理时可以停下来，音乐会稍稍收束，落子后在下一拍接回。踩拍翻格有 50 分奖励，错拍不会扣分。
+
+| 操作 | 鼠标和默认键位 | 手机 |
+| --- | --- | --- |
+| 移动光标 | 方向键 | 直接点格子 |
+| 翻开 | 左键、空格或 Enter | 点按 |
+| 标雷 | 右键或 X | 长按，或切到锁定模式 |
+| 连开 | 在已标够雷的数字上按任一鼠标键 | 点数字 |
+| 使用 FEVER SCAN | F 或屏幕按钮 | 点按钮 |
+| 重开 | R 或屏幕按钮 | 点按钮 |
+| 改键位 | 顶栏键盘图标或规则面板 | 选曲菜单或规则面板 |
+| 放大和拖动 | — | 密集棋盘点 1× / 1.5× 后单指拖动 |
+
+左右键可以互换，九个键盘操作可以逐一改键。按键冲突时两项互换，也可一次恢复默认。浏览器会保存键位、音量、语言、动效、曲目和各曲最高成绩。禁用本地存储后仍可玩完整对局。
+
+## 音画与结算
+
+- 首击的展开量单独记账，此后按剩余安全格的 25%、50%、75% 进入下一幕。在小节起点依次叠加音轨，每幕通常至少三小节，大连开跨过多个门槛时至少两小节。
+- 每小节第一拍，ECHO CUT 将已开区域的外轮廓印到舞台上。轮廓和波纹都在棋盘后方，已开格的墨底和数字保持静止。
+- 外框从底部向两侧充能，顶端合拢后得分翻倍。双色演出持续八小节，随后回到当前幕。双倍奖励保留到使用 SCAN。SCAN 会锁定一颗雷，所有雷都已标记时改为打开安全格。全程不用 SCAN 即可获得 PURE 徽章。
+- 清盘后有四小节谢幕。可以保存本局封面、查看棋盘、回到封面，也可以再玩一局或进入下一曲。
+- 首次操作唤醒 Web Audio。支持播放音频会话、内联静音媒体、手势恢复与单帧预热，以及切回前台后的音频恢复。手机的静音开关、蓝牙路由和来电恢复仍需在对应真机上检查。
+
+## 发布与验证
+
+无需安装运行时依赖。构建需要 Python 3，测试和制图使用 Node.js 22 或更高版本及 Chrome。默认使用 macOS 的 Google Chrome，其他平台可将 `CHROME` 环境变量设为可执行文件路径。
+
+```sh
+node tests/engine.test.mjs
+node tests/audio.test.mjs
+node tests/e2e.test.mjs
+node tools/make_cover.mjs
+python3 tools/build_zip.py
+
+dest=$(mktemp -d)
+python3 -m zipfile -e itch-io-upload.zip "$dest"
+node tests/audio.test.mjs "$dest"
+node tests/e2e.test.mjs "$dest"
+```
+
+引擎测试覆盖无猜开局、可解性、计分、轮廓和弹簧。音频测试离线合成三曲，检查电平、拍点、分轨、静默与谢幕。浏览器测试通过鼠标、键盘和触摸操作棋盘，检查实际像素、控件、下载文件及后台恢复。性能测试逐曲独占浏览器，分别记录桌面和 4 倍 CPU 降速手机视口在第四幕及 FEVER 连开时的帧间隔。Chrome 视口模拟与真机测试分开看待。
+
+更换文案后，可用 `uv run --with fonttools --with brotli python -I tools/subset_fonts.py <Kanit字体目录> <SmileySans字体目录>` 从两套原始字体重新生成字库。工具会检查生成的文件是否包含目标字形。
+
+给 `node tests/e2e.test.mjs` 加上 `--only 'Frame rate'` 可单独跑性能项，`--shots 目录` 可保留测试截图。另有普通玩家入口的截图工具，直接读取棋盘像素推理，使用随机开局，无需调试参数。
+
+```sh
+node tools/capture.mjs "$dest/screens" https://hyperlios.github.io/neon-beat-sweeper/
+python3 tools/verify_pages.py --report "$dest/pages.json"
+```
+
+GitHub Pages 从 `main` 根目录发布。线上校验将首页和每个公开文件的 HTTP 响应与当前提交逐字节比较。itch.io 选择 HTML 项目，上传根目录含 `index.html` 的 `itch-io-upload.zip`，启用浏览器内运行、全屏和手机支持。建议嵌入尺寸为 1280 × 800，商店封面使用 `itch-cover.png`。
+
+上一版保存在 [archive/gpt-b-v4](https://github.com/Hyperlios/neon-beat-sweeper/tree/archive/gpt-b-v4)。字体授权和项目参考见 [第三方说明](THIRD_PARTY_NOTICES.md)。

@@ -20,26 +20,41 @@ const measure = async (id, wantWav) => {
 
   // 1. Two bars for each of the five layers, then two bars in FEVER with busy playing on top.
   const total = bar * 14, { ctx, a } = rig(total);
-  a.start(0);
-  const steps = [0, 0.16, 0.36, 0.61, 0.81];
-  const jobs = steps.map((p, i) => i && at(ctx, bar * 2 * i, () => { a.setProgress(p, false); a.pump(bar * 2 * (i + 1) - 0.01); }));
+  a.start(0, 0);
+  const changes = [], schedule = a.schedule.bind(a);
+  a.schedule = (step, t, s) => {
+    if (a.active !== (changes.at(-1)?.count || 1)) changes.push({ count: a.active, step, t });
+    return schedule(step, t, s);
+  };
+  const jobs = [1, 2, 3, 4].map(i => at(ctx, bar * 2 * i - beat, () => {
+    a.setAct(i, 8 * i);
+    a.pump(bar * 2 * (i + 1) - 0.01);
+  }));
   a.pump(bar * 2 - 0.01);
-  jobs.push(at(ctx, bar * 10, () => { a.setProgress(0.85, true); a.riser(); a.pump(total); }));
+  jobs.push(at(ctx, bar * 10, () => { a.fever = true; a.riser(); a.pump(total); }));
   for (let i = 1; i < 14; i++) jobs.push(at(ctx, bar * 11 + i * beat * 0.75, () => { if (i % 4 === 0) a.sweep(24, true); else if (i % 4 === 2) a.lock(true); else a.sweep(1, i % 3 === 0); if (i === 9) a.laser(); }));
   const [mix] = await Promise.all([ctx.startRendering(), ...jobs]);
   const parts = [];
   for (let i = 0; i < 7; i++) parts.push({ ...level(mix, bar * 2 * i + bar, bar * 2 * (i + 1)), high: await band(mix, bar * 2 * i + bar, bar * 2 * (i + 1), 'highpass', 5000), mid: await band(mix, bar * 2 * i + bar, bar * 2 * (i + 1), 'bandpass', 900) });
 
   // 2. Record stop.
-  const m = rig(bar * 2 + 3); m.a.start(0); m.a.setProgress(0.9, false); m.a.pump(bar * 2);
+  const m = rig(bar * 2 + 3); m.a.start(0, 4); m.a.pump(bar * 2);
   const [stop] = await Promise.all([m.ctx.startRendering(), at(m.ctx, bar * 1.5, () => m.a.miss())]);
   const cut = bar * 1.5, miss = { all: level(stop, cut, cut + 1), early: await band(stop, cut, cut + 0.25, 'highpass', 2000), late: await band(stop, cut + 0.5, cut + 0.75, 'highpass', 2000), tail: level(stop, cut + 1.6, cut + 2.4).rms };
 
   // 3. Fanfare.
-  const w = rig(bar + 6); w.a.start(0); w.a.setProgress(0.9, false); w.a.pump(bar);
-  const [clear] = await Promise.all([w.ctx.startRendering(), at(w.ctx, bar, () => w.a.win())]);
-  const win = { all: level(clear, bar, bar + 3), tail: level(clear, bar + 5.2, bar + 6).rms };
-
+  const w = rig(bar * 5 + 3); w.a.start(0, 4); w.a.pump(bar);
+  let notes = [], finish;
+  const [clear] = await Promise.all([w.ctx.startRendering(), at(w.ctx, bar, () => {
+    const chime = w.a.chime.bind(w.a);
+    w.a.chime = (t, midi, v) => { notes.push({ t, midi }); return chime(t, midi, v); };
+    finish = w.a.win(track.mines);
+  })]);
+  const win = { all: level(clear, bar, bar * 5), tail: level(clear, bar * 5 + 1.6, bar * 5 + 2.8).rms,
+    bars: [1, 2, 3, 4].map(k => level(clear, bar*k, bar*(k+1)).rms),
+    ordered: notes.slice(0,track.mines).every(({ t, midi }, i) => (!i || midi >= notes[i-1].midi)
+      && Math.abs(t/beat - finish.from - 4 - i*finish.gap) < .001),
+    notes: notes.length };
   // 4. Six minutes of planned kicks against the ideal grid.
   const k = rig(1), kicks = [];
   for (const voice of ['bass', 'hat', 'clap', 'snare', 'pad', 'lead', 'pluck', 'bell', 'pumpDuck']) k.a[voice] = () => {};
@@ -49,7 +64,7 @@ const measure = async (id, wantWav) => {
 
   // 5. Next act: the sweep alone, called mid-bar, must climb and crash on a bar line.
   const n = rig(bar * 4); n.a.start(0); let land = 0;
-  const [act] = await Promise.all([n.ctx.startRendering(), at(n.ctx, bar * 0.7, () => { land = n.a.transition(); })]);
+  const [act] = await Promise.all([n.ctx.startRendering(), at(n.ctx, bar * 0.7, () => { land = n.a.transition(8); })]);
   const next = { land, off: Math.abs((land - n.a.startAt) / bar - Math.round((land - n.a.startAt) / bar)), bars: (land - bar * 0.7) / bar, all: level(act, 0, bar * 4), early: await band(act, land - bar * 0.9, land - bar * 0.6, 'highpass', 3000), late: await band(act, land - bar * 0.3, land - 0.03, 'highpass', 3000), crash: await band(act, land, land + 0.3, 'highpass', 5000), tail: await band(act, land + bar * 1.2, land + bar * 1.5, 'highpass', 5000) };
   // 6. Phone unlock: resume and one silent frame, both inside the gesture.
   const calls = [], gain = [], session = { type: 'auto' };
@@ -72,9 +87,36 @@ const measure = async (id, wantWav) => {
   const c = rig(0.7); c.a.chirp();
   const chirp = level(await c.ctx.startRendering(), 0, 0.5), normal = new AudioEngine().volume;
 
+  // 8. The low-pass closes only the upper register and releases on the requested beat.
+  // Feed an identical pair of tones for all six bars. Different parts of an
+  // actual song would confound the filter response with the arrangement.
+  const h = rig(bar * 6); h.a.playing = true;
+  const input = h.ctx.createGain(); input.gain.value = .12; input.connect(h.a.music);
+  for (const freq of [180, 8000]) h.a.osc('sine', freq, 0, bar * 6, input);
+  const [hushed] = await Promise.all([h.ctx.startRendering(), at(h.ctx, bar, () => h.a.setHush(1)),
+    at(h.ctx, bar * 3.7, () => h.a.setHush(0, 16))]);
+  const high = k => band(hushed, k * bar, (k + 1) * bar, 'highpass', 6000);
+  const filter = { open: await high(0), low: await high(3), up: await high(4),
+    bass: await band(hushed,0,bar,'lowpass',350), bassLow: await band(hushed,bar*3,bar*4,'lowpass',350),
+    before: await band(hushed,bar*3.85,bar*3.99,'highpass',6000),
+    after: await band(hushed,bar*4.15,bar*4.29,'highpass',6000) };
+  // 9. Exponential envelope: a loud post-fader sample, a 100 ms decay, a silent track.
+  const v = rig(.1).a; v.playing = true; v.ctx = { state: 'running' };
+  for (const tap of Object.values(v.tap)) tap.getFloatTimeDomainData = a => a.fill(0);
+  v.tap.kick.getFloatTimeDomainData = a => a.fill(.75);
+  v.energyAt = performance.now()/1000 - .02;
+  const attack = Array.from(v.getEnergy(0));
+  v.tap.kick.getFloatTimeDomainData = a => a.fill(0);
+  v.energyAt = performance.now()/1000 - .1;
+  const release = Array.from(v.getEnergy(.2));
+  // 10. An interrupted render should only schedule the next grid point.
+  const late = rig(.1).a; late.start(0); const scheduled = [];
+  late.ctx = { currentTime: beat * 350.12 };
+  late.schedule = (step, t) => scheduled.push([step,t]);
+  late.pump(beat * 350.49);
   let wav = null;
   if (wantWav) { let s = ''; for (const b of [mix, stop, clear, act]) { const l = b.getChannelData(0), r = b.getChannelData(1), o = new Int16Array(l.length * 2); for (let i = 0; i < l.length; i++) { o[i * 2] = Math.max(-1, Math.min(1, l[i])) * 32767; o[i * 2 + 1] = Math.max(-1, Math.min(1, r[i])) * 32767; } const u = new Uint8Array(o.buffer); for (let i = 0; i < u.length; i += 32768) s += String.fromCharCode(...u.subarray(i, i + 32768)); } wav = btoa(s); }
-  return { parts, miss, win, next, phone, chirp, normal, kicks: kicks.length, drift, wav };
+  return { parts, miss, win, next, phone, chirp, normal, changes, filter, attack, release, scheduled, kicks: kicks.length, drift, wav };
 };
 
 let passed = 0; const failures = [];
@@ -104,6 +146,12 @@ await Promise.all(['candy', 'cyber', 'starlight'].map(async (id) => {
     ok('a refused silent clip is tried again by the next gesture, then left alone', r.phone.open && r.phone.tries === 2 && r.phone.idle === 0, r.phone);
     ok('back from the background the next touch wakes the sound', r.phone.back === 'resume,frames 1,start', r.phone);
     ok('the mute button chirp is clear, not clipped, at full default volume', r.normal === 1 && r.chirp.peak > -16 && !r.chirp.over, [r.normal, r.chirp]);
+    ok('all four fanfare bars and ordered pentatonic stars', r.win.bars.every(v=>v > -35) && r.win.ordered && r.win.notes >= 20, r.win);
+    ok('five-layer arrangement changes only at its planned downbeats', r.changes.length === 4 && r.changes.every((v,i) => v.step === (i+1)*32 && v.count === i+2), r.changes);
+    ok('thinking removes highs and the next downbeat restores them', r.filter.low < r.filter.open - 5 && r.filter.up > r.filter.low + 5, r.filter);
+    ok('hush preserves low notes and waits for the downbeat', Math.abs(r.filter.bass - r.filter.bassLow) < 1 && r.filter.after > r.filter.before + 8, r.filter);
+    ok('20 ms attack, 180 ms release, idle faders silent', Math.abs(r.attack[0] - .632) < .03 && Math.abs(r.release[0]/r.attack[0] - .574) < .01 && r.attack.slice(1).every(v=>v === 0), [r.attack,r.release]);
+    ok('resuming skips unheard notes without bunching', r.scheduled.length === 1 && r.scheduled[0][0] === 1401, r.scheduled);
     ok('no drift in six minutes', r.kicks > 700 && r.drift < 0.001, [r.kicks, r.drift]);
     ok('no page errors', !page.problems.length, page.problems);
     console.log(`${id.padEnd(9)} rms ${p.map((x) => x.rms).join(' ')} | peak ${p.map((x) => x.peak).join(' ')} | miss ${r.miss.all.peak} | win ${r.win.all.peak}/${r.win.all.rms} dBFS | drift ${r.drift.toExponential(1)} ms`);

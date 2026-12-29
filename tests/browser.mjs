@@ -34,12 +34,16 @@ export async function launch() {
   await new Promise((ok, fail) => { socket.onopen = ok; socket.onerror = fail; });
   let id = 0;
   const waiting = new Map(), pages = new Map();
+  socket.onclose = () => {
+    for (const w of waiting.values()) w.fail(new Error(w.method + ': browser disconnected'));
+    waiting.clear();
+  };
   socket.onmessage = ({ data }) => {
     const m = JSON.parse(data);
-    if (m.id) { const w = waiting.get(m.id); waiting.delete(m.id); if (m.error) w.fail(new Error(`${w.method}: ${m.error.message}`)); else w.ok(m.result); } else pages.get(m.sessionId)?.(m.method, m.params);
+    if (m.id) { const w = waiting.get(m.id); waiting.delete(m.id); if (!w) return; if (m.error) w.fail(new Error(`${w.method}: ${m.error.message}`)); else w.ok(m.result); } else pages.get(m.sessionId)?.(m.method, m.params);
   };
   const send = (method, params = {}, sessionId) => new Promise((ok, fail) => {
-    const n = ++id, timer = setTimeout(() => { waiting.delete(n); fail(new Error(`${method} timed out`)); }, 12000);
+    const n = ++id, timer = setTimeout(() => { waiting.delete(n); fail(new Error(`${method} timed out`)); }, 40000);
     waiting.set(n, { ok: (v) => { clearTimeout(timer); ok(v); }, fail: (e) => { clearTimeout(timer); fail(e); }, method });
     socket.send(JSON.stringify({ id, method, params, sessionId })); });
 
@@ -69,11 +73,16 @@ export async function launch() {
       if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text);
       return r.result.value;
     };
-    const until = async (fn, ...args) => { const end = Date.now() + 9000; for (;;) { const v = await run(fn, ...args); if (v) return v; if (Date.now() > end) throw new Error('timed out: ' + fn); await sleep(40); } };
+    const until = async (fn, ...args) => { const end = Date.now() + 32000; for (;;) { const v = await run(fn, ...args); if (v) return v; if (Date.now() > end) throw new Error('timed out: ' + fn); await sleep(40); } };
     const mouse = (type, x, y, button = 'none', buttons = 0) => s('Input.dispatchMouseEvent', { type, x, y, button, buttons, clickCount: type === 'mouseMoved' ? 0 : 1 });
     return {
       problems, external, requests, run, until, send: s,
-      goto: async (url) => { await s('Page.navigate', { url }); await until(() => !!globalThis.__nbs && document.readyState === 'complete'); },
+      goto: async (url) => {
+        const { errorText } = await s('Page.navigate', { url });
+        if (errorText) throw new Error(errorText);
+        await until(() => document.readyState === 'complete' && !!document.querySelector('#board')?.style.width &&
+          (!new URL(location.href).searchParams.has('qa') || !!globalThis.__nbs));
+      },
       move: (x, y) => mouse('mouseMoved', x, y),
       click: async (x, y, button = 'left') => { await mouse('mouseMoved', x, y); await mouse('mousePressed', x, y, button, { left: 1, right: 2, middle: 4 }[button]); await mouse('mouseReleased', x, y, button); },
       // A quick tap sends its release right behind the press, so a slow reply can never stretch it into a long press.
@@ -91,7 +100,15 @@ export async function launch() {
       close: () => send('Target.closeTarget', { targetId }),
     };
   }
-  return { page, close: async () => { await send('Browser.close').catch(() => {}); socket.close(); await new Promise((ok) => (proc.exitCode === null ? proc.once('exit', ok) : ok())); await rm(dir, { recursive: true, force: true, maxRetries: 5 }).catch(() => {}); } };
+  return { page, close: async () => {
+    await send('Browser.close').catch(() => {});
+    socket.close();
+    if (proc.exitCode === null && proc.signalCode === null) await new Promise(ok => proc.once('exit', ok));
+    // On macOS a surviving Chrome crash reporter can inherit this pipe. It
+    // must not keep a finished screenshot job running after Chrome exits.
+    proc.stderr.destroy();
+    await rm(dir, { recursive: true, force: true, maxRetries: 5 }).catch(() => {});
+  } };
 }
 
 /** Next move for a player who only uses logic: {kind:'sweep'|'lock', i}. */

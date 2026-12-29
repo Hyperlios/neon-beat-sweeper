@@ -1,4 +1,4 @@
-// UI copy. Arcade callouts (GREAT!, FEVER MODE!! ...) stay in English in both languages by design.
+// Bilingual game and controls copy. The song titles are shared by both languages.
 export const STRINGS = {
   zh: {
     title: '霓虹节拍扫雷',
@@ -17,12 +17,12 @@ export const STRINGS = {
     },
     langLabel: 'Switch to English', soundOn: '静音', soundOff: '取消静音', volume: '音量',
     motionOn: '开启柔和动效', motionOff: '关闭柔和动效', rules: '规则', close: '关闭',
-    rulesTitle: '规则',
-    rule1: ['翻开', '{open}翻开。首击必开 3×3 安全区，棋盘不需要猜。'],
+    rulesTitle: '规则 · v5.0',
+    rule1: ['翻开', '{open}翻开。首击及相邻格必安全。每局都能靠数字推理通关。'],
     rule2: ['锁定', '{lock}或长按锁定地雷。触屏可切换「翻开 / 锁定」模式。'],
-    rule3: ['连撕', '数字周围的锁定数已满足时，用左键、右键或中键点数字，都能翻开其余邻格。'],
+    rule3: ['连开', '数字周围的锁定数已满足时，用左键、右键或中键点数字，都能翻开其余邻格。'],
     rule4: ['ON BEAT', '踩拍翻开 +50 分，FEVER 充能更快。不踩拍没有惩罚，思考时间不限。'],
-    rule5: ['FEVER', '充满后得分 ×2。按 {scan} 释放 FEVER SCAN，锁定 1 颗地雷或翻开 1 格安全区。'],
+    rule5: ['FEVER', '边框从底部充能，顶部合拢后得分 ×2。按 {scan} 或点 FEVER SCAN 消耗能量，锁定 1 颗地雷或翻开安全格。'],
     rule6: ['连击', '连续翻开提升倍率，取消锁定会中断。全程不用 SCAN 可得 PURE 徽章。'],
     keys: { move: '移动', sweep: '翻开', lock: '锁定', scan: 'SCAN', retry: '重开' },
     leftButton: '左键', rightButton: '右键',
@@ -39,7 +39,7 @@ export const STRINGS = {
     bindReset: '鼠标和键盘都已恢复默认。',
     missed: '踩中地雷', cleared: '通关', maxCombo: '最大连击', rank: '等级', total: '总分',
     newBest: '新纪录', pure: '全程未用 FEVER SCAN', bonusLocks: '锁定奖励', bonusTime: '速度奖励', bonusPure: 'PURE 奖励',
-    next: '下一曲', again: '再来一局', review: '查看棋盘',
+    saveCover: '保存封面', next: '下一曲', again: '再来一局', review: '查看棋盘', showCover: '返回封面',
     cellHidden: '未翻开', cellLocked: '已锁定', cellMine: '地雷', cellEmpty: '空白', cellPos: '第 {r} 行第 {c} 列',
   },
   en: {
@@ -59,12 +59,12 @@ export const STRINGS = {
     },
     langLabel: '切换到中文', soundOn: 'Mute', soundOff: 'Unmute', volume: 'Volume',
     motionOn: 'Turn on reduced motion', motionOff: 'Turn off reduced motion', rules: 'Rules', close: 'Close',
-    rulesTitle: 'RULES',
-    rule1: ['SWEEP', '{open}-click to open a cell. Your first hit always opens a safe 3×3, and no board needs a guess.'],
+    rulesTitle: 'RULES · v5.0',
+    rule1: ['SWEEP', '{open}-click to open a cell. The first cell and its neighbours are safe. Every board can be solved by logic.'],
     rule2: ['LOCK', '{lock}-click or long-press to lock a mine. On touch, switch between SWEEP and LOCK.'],
     rule3: ['CHORD', 'When a number has all its locks, click it with the left, right or middle button to open the other neighbours.'],
     rule4: ['ON BEAT', 'Open on the beat for +50 and faster FEVER. Off-beat costs nothing. Take all the time you need.'],
-    rule5: ['FEVER', 'A full bar doubles your score. Press {scan} for FEVER SCAN: it locks 1 mine or opens 1 safe cell.'],
+    rule5: ['FEVER', 'When the frame fills, points double. Press {scan} or tap FEVER SCAN to spend the charge and lock a mine or open a safe cell.'],
     rule6: ['COMBO', 'Keep opening cells to raise the multiplier. Removing a lock breaks it. Clear without SCAN for the PURE badge.'],
     keys: { move: 'Move', sweep: 'Sweep', lock: 'Lock', scan: 'Scan', retry: 'Retry' },
     leftButton: 'Left', rightButton: 'Right',
@@ -81,7 +81,7 @@ export const STRINGS = {
     bindReset: 'Mouse and keyboard are back to the defaults.',
     missed: 'Mine hit', cleared: 'Stage clear', maxCombo: 'MAX COMBO', rank: 'RANK', total: 'TOTAL',
     newBest: 'NEW BEST', pure: 'Cleared without FEVER SCAN', bonusLocks: 'LOCK BONUS', bonusTime: 'SPEED BONUS', bonusPure: 'PURE BONUS',
-    next: 'NEXT TRACK', again: 'PLAY AGAIN', review: 'VIEW BOARD',
+    saveCover: 'SAVE COVER', next: 'NEXT TRACK', again: 'PLAY AGAIN', review: 'VIEW BOARD', showCover: 'COVER',
     cellHidden: 'hidden', cellLocked: 'locked', cellMine: 'mine', cellEmpty: 'empty', cellPos: 'Row {r}, column {c}',
   },
 };
